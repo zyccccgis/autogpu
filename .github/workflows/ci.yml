@@ -1,0 +1,22 @@
+name: AutoGPU
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: node/agent/go.mod
+          cache: false
+      - run: make test
+      - run: docker compose --env-file .env.example config --quiet
+      - run: docker compose --env-file .env.example -f compose.yaml -f compose.pool.yaml config --quiet
+      - run: make smoke
+      - run: docker compose --env-file .env.example build console
+      - run: docker run --rm --network none autogpu-console python3 -c 'from cloud.server import BUNDLE; assert BUNDLE.read_bytes()'

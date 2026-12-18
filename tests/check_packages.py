@@ -1,0 +1,33 @@
+"""Check the two release artifacts without extracting files or running binaries."""
+from io import BytesIO
+from pathlib import Path
+import tarfile
+
+
+def files(archive):
+    result = {}
+    for item in archive:
+        assert not (item.uname or item.gname or item.pax_headers or item.uid or item.gid), item.name
+        if item.isdir():
+            continue
+        name = item.name.removeprefix('./')
+        assert item.isfile() and name not in result, name
+        assert not name.startswith('/') and '..' not in Path(name).parts, name
+        assert not {'.env', '.runtime', '.data', '.git', '__pycache__'} & set(Path(name).parts), name
+        result[name] = archive.extractfile(item).read()
+    return result
+
+
+with tarfile.open('dist/cloud.tar.gz') as archive:
+    cloud = files(archive)
+for path, content in cloud.items():
+    assert content == Path(path).read_bytes(), path
+bundle = cloud['dist/agent-linux-amd64.tar.gz']
+with tarfile.open(fileobj=BytesIO(bundle)) as archive:
+    node = files(archive)
+assert set(node) == {'autogpu-agent', 'autogpu-agent.service', 'install.sh', 'LICENSE',
+                     'node.py', 'remote.py', 'bridge.py', 'images/Dockerfile', 'images/entrypoint.sh'}
+assert node['autogpu-agent'][:6] == b'\x7fELF\x02\x01' and node['autogpu-agent'][18:20] == b'\x3e\x00'
+assert node['remote.py'] == cloud['node/runtime/remote.py']
+assert cloud['cloud/static/index.html'] and cloud['cloud/static/LUCIDE-LICENSE']
+print('Cloud and Linux amd64 node packages OK')

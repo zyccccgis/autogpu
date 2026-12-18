@@ -1,0 +1,23 @@
+[Unit]
+Description=AutoGPU node agent
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+User=autogpu-agent
+SupplementaryGroups=docker
+WorkingDirectory=/opt/autogpu-agent
+Environment=HOME=/var/lib/autogpu-agent PATH=/usr/bin:/bin
+ExecStart=/opt/autogpu-agent/autogpu-agent
+Restart=on-failure
+RestartPreventExitStatus=77
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/autogpu-agent
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,70 @@
+name: autogpu
+services:
+  console:
+    image: autogpu-console
+    build:
+      dockerfile: cloud/Dockerfile
+      context: .
+      args:
+        RELAY_UID: ${RELAY_UID:?}
+        RELAY_GID: ${RELAY_GID:?}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      AUTOGPU_SSH_MODE: shared
+      AUTOGPU_SSH_HOST: ${SSH_HOST:-${PUBLIC_IP:?}}
+      AUTOGPU_ORIGIN: https://${PUBLIC_IP:?}
+      AUTOGPU_RELAY_NAME: ${RELAY_NAME:-relay-node}
+      AUTOGPU_PASSWORD_FILE: /config/admin
+      AUTOGPU_IDENTITY: /config/id_ed25519
+      AUTOGPU_KNOWN_HOSTS: /config/known_hosts
+      AUTOGPU_RELAY_HOST: ${GPU_IP:-}
+    volumes:
+      - ./.runtime/config:/config:ro
+      - ./.runtime/db:/app/.data
+      - ./.runtime/routes:/routes
+      - ${RELAY_DIR:-./.runtime/relay}:/relay:ro
+    healthcheck:
+      test: ['CMD', 'python3', '-c', 'import socket;socket.create_connection(("localhost",8787),2).close()']
+      interval: 15s
+      timeout: 3s
+      retries: 3
+  gateway:
+    image: autogpu-console
+    pull_policy: never
+    command: [python3, -m, cloud.gateway]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 384m
+    environment:
+      AUTOGPU_RELAY_HOST: ${GPU_IP:-}
+    volumes:
+      - ./.runtime/gateway:/gateway:ro
+      - ./.runtime/routes:/routes:ro
+      - ${RELAY_DIR:-./.runtime/relay}:/relay:ro
+    depends_on: [console]
+  web:
+    image: nginx:stable
+    restart: unless-stopped
+    ports: ['443:443']
+    environment:
+      PUBLIC_IP: ${PUBLIC_IP:?}
+    volumes:
+      - ./cloud/nginx/edge.conf.stream-template:/etc/nginx/templates/edge.conf.stream-template:ro
+      - ./cloud/nginx/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./.runtime/certs:/etc/letsencrypt:ro
+    depends_on:
+      console:
+        condition: service_healthy
+  certbot:
+    image: certbot/certbot:v5.4.0
+    profiles: [maintenance]
+    volumes:
+      - ${ACME_CHALLENGE_DIR:-./.runtime/acme/.well-known/acme-challenge}:/var/www/acme/.well-known/acme-challenge
+      - ./.runtime/certs:/etc/letsencrypt

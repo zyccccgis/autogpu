@@ -1,0 +1,15 @@
+# TLS stays on the local HTTPS server. The SSH listener is internal to Compose.
+map $ssl_preread_protocol $destination {
+    ""      gateway:4443;
+    default 127.0.0.1:8443;
+}
+server {
+    listen 443;
+    ssl_preread on;
+    preread_timeout 10s;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    proxy_connect_timeout 5s;
+    proxy_timeout 12h;
+    proxy_protocol on;
+    proxy_pass $destination;
+}

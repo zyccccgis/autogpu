@@ -1,0 +1,148 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from cloud.agents import digest, snapshot, TTL
+from cloud.control import Control
+from cloud.gateway import Gateway, read_routes
+
+GPU = dict(id='GPU-'+'f'*36, name='NVIDIA Test', util=11, temp=35, used=24, total=16384, power=55)
+CID = 'd'*64
+CONTAINER = dict(id=CID, gpu=GPU['id'], name='training', internal=True, state='running', port=22000, image='autogpu-ssh:1')
+EMPTY = dict(gpus=[GPU], containers=[])
+RUN = dict(gpus=[GPU], containers=[CONTAINER])
+STOP = dict(gpus=[GPU], containers=[dict(CONTAINER,state='exited')])
+
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.routes = Path(folder.name)/'routes.json'
+        self.app = Control(':memory:', 'key', 'example.test', '10.1.1.1', self.routes)
+        self.addCleanup(self.app.db.close)
+        self.agent = self.app.agents
+        self.issue = lambda name: self.app.command(dict(action='invite', name=name, team='testing'))
+        self.token = self.issue('first')['token']
+        self.secret = '9'*64
+
+    def register(self, data=EMPTY):
+        self.agent.handle('enroll', self.token, dict(secret=self.secret, data=data))
+
+    def test_one_time_and_revocation(self):
+        self.assertNotIn(self.token,' '.join(self.app.db.iterdump()))
+        self.register(RUN)
+        self.assertNotIn(self.secret,' '.join(self.app.db.iterdump()))
+        with self.assertRaises(PermissionError): self.register()
+        with self.assertRaises(PermissionError): self.agent.handle('poll', self.token, {})
+        self.app.command(dict(action='publish',node=1,id=CID))
+        self.assertTrue(read_routes(self.routes))
+        self.app.command(dict(action='revoke',node=1))
+        with self.assertRaises(PermissionError): self.agent.handle('poll',self.secret,{})
+        self.assertFalse(read_routes(self.routes))
+        self.assertTrue(self.app.nodes()[0]['revoked'])
+        self.app.command(dict(action='remove',node=1))
+        self.assertFalse(self.app.nodes())
+
+    def test_expiry_and_cancellation(self):
+        with patch('cloud.agents.time.time',return_value=time.time()+1801):
+            with self.assertRaises(PermissionError): self.register()
+        self.app.command(dict(action='remove',node=1))
+        with self.assertRaises(PermissionError): self.register()
+
+    def test_bad_snapshot(self):
+        for data in [dict(RUN, containers=[dict(CONTAINER,internal=False)]),
+                     dict(RUN, containers=[dict(CONTAINER,id='abc')]),
+                     dict(RUN,gpus=[dict(GPU,power='bad')])]:
+            with self.assertRaises(ValueError): self.register(data)
+        self.assertEqual(snapshot(dict(RUN,id=2,agent=False,password='private')),RUN)
+
+    def test_agent_routes_per_node_and_heartbeat_expiry(self):
+        self.register(RUN)
+        self.agent.handle('enroll',self.issue('second')['token'],dict(secret='8'*64,data=RUN))
+        for node in (1,2):self.app.command(dict(action='publish',node=node,id=CID))
+        routes = read_routes(self.routes)
+        self.assertEqual(set(routes), {44607,44608})
+        self.assertNotEqual(routes[44607],routes[44608])
+        self.assertEqual(routes[44607],digest(digest('ssh:'+self.secret))+':'+CID)
+        with patch('cloud.control.ssh',side_effect=AssertionError):self.app.refresh()
+        self.app.db.execute('UPDATE nodes SET updated=updated-? WHERE id=1',(TTL+1,))
+        self.app.sync_routes()
+        self.assertEqual(set(read_routes(self.routes)), {44608})
+        self.assertEqual(self.app.next_port(),44609)
+
+    def test_task_result_and_live_delete(self):
+        self.register()
+        with ThreadPoolExecutor(1) as pool:
+            def step(action,before,after):
+                j = self.agent.handle('poll',self.secret,dict(data=before))
+                self.assertEqual(j['task']['action'],action)
+                with self.assertRaises(ValueError): self.agent.handle('result',self.secret,dict(id='wrong',data=after))
+                self.agent.handle('result',self.secret,dict(id=j['id'],data=after))
+            future=pool.submit(self.app.command,dict(action='create',node=1,gpu=GPU['id'],name='training',public=True))
+            step('create',EMPTY,dict(RUN,password='a'*24))
+            self.assertEqual(future.result(2),'a'*24)
+            self.assertNotIn('a'*24,json.dumps(self.app.view()))
+            req=dict(node=1,id=CID,action='rm')
+            with self.assertRaises(ValueError):self.app.command(req)
+            with self.assertRaises(ValueError):self.app.command(dict(req,confirm='other'))
+            future=pool.submit(self.app.command,dict(req,confirm='training'))
+            step('stop',RUN,STOP)
+            step('rm',STOP,EMPTY)
+            future.result(2)
+            self.assertFalse(self.app.nodes()[0]['containers'])
+            self.assertFalse(read_routes(self.routes))
+            self.assertEqual(self.app.next_port(),44607)
+
+    def test_defer_access_and_publish(self):
+        self.register()
+        create = dict(action='create',node=1,gpu=GPU['id'],name='training',public=False)
+        with self.assertRaises(ValueError): self.app.command(dict(create,port=22001))
+        with patch.object(self.agent,'request',return_value=RUN.copy()) as call:
+            self.app.command(dict(create,deferred=True))
+            self.assertTrue(call.call_args.args[1]['internal'])
+        self.assertFalse(read_routes(self.routes))
+        self.app.command(dict(action='publish',node=1,id=CID))
+        self.assertTrue(read_routes(self.routes))
+
+    def test_failed_stop_never_deletes(self):
+        self.register(RUN)
+        with patch.object(self.agent,'request',return_value=RUN.copy()) as call:
+            with self.assertRaisesRegex(ValueError,'未确认停止'):
+                self.app.command(dict(node=1,id=CID,action='rm',confirm='training'))
+            call.assert_called_once_with(1,dict(action='stop',id=CID))
+
+
+class PairTest(unittest.IsolatedAsyncioTestCase):
+    async def test_upgrade_for_assigned_node_only(self):
+        app = Gateway()
+        await app.sync({0:CID},'127.0.0.1')
+        self.assertEqual(app.servers, {})
+        token='1'*64
+        await app.sync({0:digest(token)+':'+CID},'127.0.0.1')
+        self.addAsyncCleanup(app.sync,{})
+        server=await asyncio.start_server(app.agent,'127.0.0.1',0)
+        self.addCleanup(server.close)
+        async def join(key):
+            r,w=await asyncio.open_connection('127.0.0.1',server.sockets[0].getsockname()[1])
+            self.addCleanup(w.close)
+            w.write(f'GET /agent/ssh HTTP/1.1\r\nUpgrade: autogpu-ssh\r\nAuthorization: Bearer {key}\r\n\r\n'.encode())
+            return r,w
+        bad,_=await join('2'*64)
+        self.assertIn(b'204',await asyncio.wait_for(bad.readline(),2))
+        agent,channel=await join(token)
+        client,writer=await asyncio.open_connection('127.0.0.1',app.servers[0][1].sockets[0].getsockname()[1])
+        self.addCleanup(writer.close)
+        headers=await asyncio.wait_for(agent.readuntil(b'\r\n\r\n'),2)
+        self.assertIn(CID.encode(),headers)
+        channel.write(b'SSH-2.0-Test\r\n')
+        self.assertEqual(await asyncio.wait_for(client.readline(),2),b'SSH-2.0-Test\r\n')
+        writer.write(bytes(range(256)))
+        self.assertEqual(await asyncio.wait_for(agent.readexactly(256),2),bytes(range(256)))
+        await app.sync({})
+        self.assertEqual(await asyncio.wait_for(agent.read(),2),b'')

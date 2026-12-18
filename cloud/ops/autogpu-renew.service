@@ -1,0 +1,11 @@
+[Unit]
+Description=Renew AutoGPU IP certificate and reload its web server
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/autogpu
+TimeoutStartSec=90min
+ExecStart=/usr/bin/docker compose run --rm -T certbot renew --cert-name autogpu --quiet
+ExecStart=/usr/bin/docker compose exec -T web nginx -t
+ExecStart=/usr/bin/docker compose exec -T web nginx -s reload

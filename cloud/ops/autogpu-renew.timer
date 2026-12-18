@@ -1,0 +1,7 @@
+[Unit]
+Description=Check AutoGPU TLS every eight hours
+[Timer]
+OnCalendar=*-*-* 00,08,16:24:00
+Persistent=true
+[Install]
+WantedBy=timers.target

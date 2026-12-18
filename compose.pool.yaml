@@ -1,0 +1,7 @@
+# Optional additional per-instance TCP ports. Requires matching cloud ingress rules.
+services:
+  console:
+    environment:
+      AUTOGPU_SSH_MODE: pool
+  gateway:
+    ports: ['44607-44616:44607-44616/tcp']

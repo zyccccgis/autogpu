@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/icons.svg" />
+    <title>AutoGPU · 管理控制台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <a class="logo" href="#home"
+        ><svg width="35" height="36" viewBox="0 0 36 36" fill="none">
+          <path d="M18 1 35 10 18 19 1 10Z" fill="#98aaff" />
+          <path d="M1 14 18 23 35 14V20L18 29 1 20Z" fill="#6684ff" />
+          <path d="M1 24 18 33 35 24" stroke="#486aff" stroke-width="5" /></svg
+        >AutoGPU</a
+      >
+      <nav></nav>
+      <div class="foot">
+        <button data-act="help">
+          <svg class="ico"><use href="/icons.svg#circle-help" /></svg>接入指南
+        </button>
+        <div class="version">AutoGPU Console <span>v0.2.0</span></div>
+      </div>
+    </aside>
+    <div id="mask" data-act="menu"></div>
+    <section id="workspace">
+      <header>
+        <button class="plain" data-act="menu" title="切换导航">
+          <svg class="ico"><use href="/icons.svg#panel-left" /></svg></button
+        ><span class="crumb">管理控制台　/　</span><b id="page"></b>
+        <div class="grow"></div>
+        <span id="mode"></span
+        ><button title="刷新数据" class="plain" data-act="refresh">
+          <svg class="ico"><use href="/icons.svg#refresh-cw" /></svg></button
+        ><span class="avatar">A</span><b class="admin">管理员</b>
+      </header>
+      <main></main>
+    </section>
+    <dialog></dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

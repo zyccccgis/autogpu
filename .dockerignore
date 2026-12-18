@@ -1,0 +1,15 @@
+**
+!cloud/__init__.py
+!cloud/agents.py
+!cloud/control.py
+!cloud/demo.py
+!cloud/gateway.py
+!cloud/server.py
+!cloud/static/index.html
+!cloud/static/app.js
+!cloud/static/style.css
+!cloud/static/icons.svg
+!cloud/static/LUCIDE-LICENSE
+!node/runtime/remote.py
+!dist/agent-linux-amd64.tar.gz
+!LICENSE

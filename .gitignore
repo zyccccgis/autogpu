@@ -1,0 +1,34 @@
+# Local configuration, operators' workspaces and persistent state
+.env
+.env.*
+!.env.example
+.runtime/
+.data/
+.local/
+*.db
+*.db-*
+*.sqlite*
+*.sock
+*.pem
+*.key
+*.crt
+*.p12
+*.pub
+id_rsa*
+id_ed25519*
+known_hosts*
+*.log
+# Build output
+/dist/
+*.tar.gz
+/node/agent/autogpu-agent
+/node/agent/agent
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+.DS_Store
+.vscode/
+.idea/
+/node/images/*.deb
