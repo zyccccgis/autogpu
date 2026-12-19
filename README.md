@@ -26,17 +26,7 @@
 
 Agent 主动向云端发起连接。新节点无需对外开放宿主机 SSH 或 Docker API。控制台负责分配端口，网关通过对应节点的 Agent 通道转发到指定容器，用户身份验证在容器里完成。
 
-## 本地体验
-
-在仓库根目录运行以下命令。需要 Python 3.9+，可在 macOS 或 Linux 使用。
-
-```sh
-python3 -m cloud.server --demo
-```
-
-打开 [本地控制台](http://127.0.0.1:8787)。数据存放在 `.data/simulation.db`，所有 GPU、容器和密码操作均为模拟，无需 Docker 或显卡。
-
-## 部署到真实机器
+## 部署步骤
 
 1. 在开发机安装 Go 1.22+、Python 3、Bash 和 Make，运行 `make package`。
 2. 只将 `dist/cloud.tar.gz` 上传到公网服务器，按[云端部署指南](docs/cloud.md)配置 HTTPS 和 Docker Compose。包内已经包含节点安装包。

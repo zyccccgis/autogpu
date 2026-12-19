@@ -2,11 +2,9 @@ import os
 import json
 import re
 import sqlite3
-import secrets
 import threading
 import time
 
-from . import demo
 from .agents import Agents, TTL as AGENT_TTL
 from .gateway import PORTS
 
@@ -35,12 +33,11 @@ def summary(nodes):
 
 
 class Control:
-    def __init__(self, path, *, gateway_host=None, routes=None, demo_mode=False):
-        if not demo_mode and not gateway_host:
+    def __init__(self, path, *, gateway_host, routes):
+        if not gateway_host:
             raise ValueError('请配置公网 SSH 网关')
-        self.demo = demo_mode
-        self.gateway_host = 'connect.example.org' if self.demo else gateway_host
-        self.routes = None if self.demo else routes
+        self.gateway_host = gateway_host
+        self.routes = routes
         self.lock = threading.RLock()
         self.work = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -55,35 +52,6 @@ class Control:
             CREATE TABLE IF NOT EXISTS history(ts INTEGER PRIMARY KEY,util INTEGER,mem INTEGER);
         ''')
         self.agents = Agents(self)
-        if self.demo and not self.db.execute('SELECT 1 FROM events LIMIT 1').fetchone():
-            self.seed()
-
-    def seed(self):
-        now = int(time.time())
-        specs = [('RTX 4090', 4, ['llama-finetune', 'comfyui-dev', 'torch-lab']),
-                 ('RTX 3090', 2, ['vision-train']), ('RTX 4090', 2, ['cuda-dev', 'sd-webui'])]
-        for i, (model, count, names) in enumerate(specs, 1):
-            data = demo.node(i, model, count, names)
-            node = self.simulate(f'gpu-node-{i:02}', '', data)
-            for c in data['containers']:
-                self.publish(node, c['id'], self.next_port())
-        nodes = self.nodes()
-        points = []
-        for ts in range(now-21600, now, 30):
-            for n in nodes:
-                demo.tick(n, ts)
-            points.append((ts, *summary(nodes)))
-        self.db.executemany('INSERT INTO history VALUES(?,?,?)', points)
-
-    def simulate(self, name, team, data):
-        with self.lock:
-            try:
-                node = self.db.execute('INSERT INTO nodes(name,team,data,updated,error) VALUES(?,?,?,?,?)',
-                    (name,team,json.dumps(data),int(time.time()),'')).lastrowid
-            except sqlite3.IntegrityError:
-                raise ValueError('节点名称已存在') from None
-            self.log('enroll', name)
-            return node
 
     def nodes(self):
         items = []
@@ -95,7 +63,7 @@ class Control:
             expires = item.pop('expires')
             item.update(json.loads(item.pop('data')))
             item['pending'] = bool(item['pending'])
-            item['revoked'] = not (self.demo or paired or item['pending'])
+            item['revoked'] = not (paired or item['pending'])
             if item['pending'] and now >= expires:
                 item['error'] = '令牌已过期'
             elif paired and now-item['updated'] > AGENT_TTL and not item['error']:
@@ -106,7 +74,7 @@ class Control:
     def next_port(self):
         with self.lock:
             used = {row[0] for row in self.db.execute('SELECT port FROM public_ssh')}
-        pool = (443,) if not self.demo and os.environ.get('AUTOGPU_SSH_MODE')=='shared' else PORTS
+        pool = (443,) if os.environ.get('AUTOGPU_SSH_MODE')=='shared' else PORTS
         for port in pool:
             if port not in used:
                 return port
@@ -129,8 +97,6 @@ class Control:
                         self.db.execute('DELETE FROM public_ssh WHERE node=? AND cid=?', (n['id'],cid))
                     elif states[cid] == 'running' and channel:
                         active[port] = channel + ':' + cid
-            if not self.routes:
-                return
             tmp = self.routes.with_suffix('.tmp')
             tmp.write_text(json.dumps(dict(updated=time.time(), routes=active)))
             tmp.replace(self.routes)
@@ -142,7 +108,7 @@ class Control:
             for n in nodes:
                 for c in n['containers']:
                     c['publicPort'] = ports.get((n['id'],c['id']))
-            return dict(demo=self.demo, gateway=self.gateway_host, nodes=nodes,
+            return dict(gateway=self.gateway_host, nodes=nodes,
                 events=[dict(r) for r in self.db.execute('SELECT * FROM events ORDER BY rowid DESC LIMIT 100')],
                 history=[tuple(r) for r in self.db.execute('SELECT * FROM history ORDER BY ts')])
 
@@ -151,15 +117,9 @@ class Control:
             self.db.execute('INSERT INTO events VALUES(?,?,?,?)', (int(time.time()), ACTIONS[action], subject, result))
 
     def update(self, node, request):
-        if self.demo:
-            data = demo.change({k: node[k] for k in ('gpus','containers')}, request)
-            demo.tick(data, int(time.time()))
-            if request['action'] in ('create','reset'):
-                data['password'] = secrets.token_urlsafe(18)
-        else:
-            data = self.agents.request(node['id'], request)
-            if 'error' in data:
-                raise ValueError(data['error'])
+        data = self.agents.request(node['id'], request)
+        if 'error' in data:
+            raise ValueError(data['error'])
         password = data.pop('password', None)
         with self.lock:
             self.agents.save(node['id'], data)
@@ -173,9 +133,6 @@ class Control:
 
     def refresh(self):
         with self.work:
-            if self.demo:
-                for node in self.nodes():
-                    self.update(node, {'action':'inspect'})
             self.sync_routes()
             self.record()
 
@@ -192,9 +149,6 @@ class Control:
             if action=='invite':
                 name = valid(req.get('name'), r'[\w.-]{1,40}', '节点名称格式无效')
                 team = valid(req.get('team',''), r'[\w. -]{0,40}', '节点分组格式无效')
-                if self.demo:
-                    self.simulate(name, team, demo.node(secrets.token_hex(4)))
-                    return
                 return self.agents.invite(name, team)
             with self.lock:
                 n = next((n for n in self.nodes() if str(n['id'])==str(req.get('node'))), None)
@@ -204,7 +158,7 @@ class Control:
             subject = n['name']
             try:
                 if action=='revoke':
-                    if self.demo or n['pending'] or n['revoked']:
+                    if n['pending'] or n['revoked']:
                         raise ValueError('此节点未注册 Agent')
                     with self.lock:
                         self.db.execute('UPDATE nodes SET credential=NULL,channel=NULL,error=? WHERE id=?',

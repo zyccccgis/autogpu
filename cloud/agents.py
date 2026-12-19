@@ -100,7 +100,7 @@ class Agents:
                 self.cv.notify_all()
 
     def handle(self, path, token, body):
-        if self.app.demo or not re.fullmatch(HEX,token):
+        if not re.fullmatch(HEX,token):
             raise PermissionError()
         if path == 'enroll':
             return self.enroll(token, body)

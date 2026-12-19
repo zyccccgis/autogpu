@@ -34,6 +34,28 @@ class AgentTest(unittest.TestCase):
     def register(self, data=EMPTY):
         self.agent.handle('enroll', self.token, dict(secret=self.secret, data=data))
 
+    def test_node_stays_empty_until_enrolled(self):
+        node, = self.app.view()['nodes']
+        self.assertEqual(node['team'], 'testing')
+        self.assertTrue(node['pending'])
+        self.assertEqual(node['gpus'], [])
+        self.assertEqual(node['containers'], [])
+        self.app.refresh()
+        self.assertEqual(self.app.view()['nodes'], [node])
+        self.register(RUN)
+        node, = self.app.view()['nodes']
+        self.assertFalse(node['pending'])
+        self.assertEqual(node['gpus'], [GPU])
+
+    def test_bad_targets_and_parameters(self):
+        self.register(RUN)
+        create = dict(action='create', node=1, gpu=GPU['id'], name='other')
+        for req in [dict(create, host='example.test'), dict(create, port=22),
+                    dict(create, name='bad name'), dict(create, public='invalid'),
+                    dict(action='stop', node=1, id='unmanaged'), dict(action='remove', node=1)]:
+            with self.subTest(req=req), self.assertRaises(ValueError):
+                self.app.command(req)
+
     def test_one_time_and_revocation(self):
         self.assertNotIn(self.token,' '.join(self.app.db.iterdump()))
         self.register(RUN)
@@ -87,7 +109,15 @@ class AgentTest(unittest.TestCase):
             future=pool.submit(self.app.command,dict(action='create',node=1,gpu=GPU['id'],name='training',public=True))
             step('create',EMPTY,dict(RUN,password='a'*24))
             self.assertEqual(future.result(2),'a'*24)
-            self.assertNotIn('a'*24,json.dumps(self.app.view()))
+            future=pool.submit(self.app.command,dict(action='reset',node=1,id=CID))
+            step('reset',RUN,dict(RUN,password='b'*24))
+            self.assertEqual(future.result(2),'b'*24)
+            future=pool.submit(self.app.command,dict(action='restart',node=1,id=CID))
+            step('restart',RUN,RUN)
+            self.assertIsNone(future.result(2))
+            for password in ['a'*24, 'b'*24]:
+                self.assertNotIn(password,json.dumps(self.app.view()))
+                self.assertNotIn(password,'\n'.join(self.app.db.iterdump()))
             req=dict(node=1,id=CID,action='rm')
             with self.assertRaises(ValueError):self.app.command(req)
             with self.assertRaises(ValueError):self.app.command(dict(req,confirm='other'))
@@ -107,7 +137,10 @@ class AgentTest(unittest.TestCase):
             self.app.command(create)
             call.assert_called_once_with(1, dict(action='create',gpu=GPU['id'],name='training'))
         self.assertFalse(read_routes(self.routes))
+        self.assertIsNone(self.app.view()['nodes'][0]['containers'][0]['publicPort'])
+        port = self.app.next_port()
         self.app.command(dict(action='publish',node=1,id=CID))
+        self.assertEqual(self.app.view()['nodes'][0]['containers'][0]['publicPort'],port)
         self.assertTrue(read_routes(self.routes))
 
     def test_only_agent_enrollment(self):

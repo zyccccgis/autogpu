@@ -223,17 +223,6 @@ header b {
 .grow {
   flex: 1;
 }
-#mode {
-  color: var(--muted);
-  margin-right: 16px;
-}
-.demo {
-  color: #976012;
-  background: #fff6de;
-  border-radius: 6px;
-  padding: 5px 10px;
-  font-size: 12px;
-}
 .avatar {
   display: grid;
   place-items: center;

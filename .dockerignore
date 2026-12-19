@@ -2,7 +2,6 @@
 !cloud/__init__.py
 !cloud/agents.py
 !cloud/control.py
-!cloud/demo.py
 !cloud/gateway.py
 !cloud/server.py
 !cloud/static/index.html

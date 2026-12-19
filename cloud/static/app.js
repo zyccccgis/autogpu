@@ -76,9 +76,6 @@ function render() {
     : "home";
   const label = pages[page][1];
   $("#page").textContent = label;
-  $("#mode").innerHTML = data.demo
-    ? '<span class="demo">演示模式</span>'
-    : "管理模式";
   $("nav").innerHTML =
     "<small>工作空间</small>" +
     Object.entries(pages)
@@ -250,9 +247,9 @@ function nodePanel() {
         .map((m) => `${m} × ${n.gpus.filter((g) => model(g) === m).length}`)
         .join("<br>");
       return (
-        `<tr><td><button class="host" data-act="toggle" data-node="${n.id}">${icon(open ? "chevron-down" : "chevron-right")}<span>${esc(n.name)}<small>${esc([data.demo ? "模拟节点" : "Agent", n.team].filter(Boolean).join(" · "))}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
+        `<tr><td><button class="host" data-act="toggle" data-node="${n.id}">${icon(open ? "chevron-down" : "chevron-right")}<span>${esc(n.name)}<small>${esc(["Agent", n.team].filter(Boolean).join(" · "))}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
         (open
-          ? `<tr><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(n.containers.find((c) => c.gpu === g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${!data.demo && !n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
+          ? `<tr><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(n.containers.find((c) => c.gpu === g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${!n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
           : "")
       );
     })
@@ -286,10 +283,10 @@ function closeDialog() {
 }
 function addForm() {
   popup("添加 GPU 节点", `
-    <p>${data.demo ? "演示模式将创建一个模拟节点。" : "在 GPU 主机上安装 Agent，节点会主动连接管理端。"}</p>
+    <p>在 GPU 主机上安装 Agent，节点会主动连接管理端。</p>
     <label>节点名称<input name="name" required maxlength="40" placeholder="gpu-node-02"></label>
     <label>分组（可选）<input name="team" maxlength="40" placeholder="例如 杭州实验室"></label>
-    ${data.demo ? "" : '<div class="sub">Linux x86_64 · systemd · NVIDIA 驱动 · Docker 与 NVIDIA Container Toolkit · Python 3</div>'}`, data.demo ? "添加模拟节点" : "生成安装命令");
+    <div class="sub">Linux x86_64 · systemd · NVIDIA 驱动 · Docker 与 NVIDIA Container Toolkit · Python 3</div>`, "生成安装命令");
   $("dialog form").onsubmit = (e) => {
     e.preventDefault();
     execute({ action: "invite", ...Object.fromEntries(new FormData(e.target)) });
@@ -335,7 +332,7 @@ function createForm(node) {
     <label>GPU 节点<select name="node">${candidates.map((n) => `<option value="${n.id}" ${node === n ? "selected" : ""}>${esc(n.name)} · ${free(n).length} 张可用</option>`).join("")}</select></label>
     <label>分配显卡<select name="gpu" required></select></label>
     <label>SSH 访问方式<select name="access"><option value="public">公网网关 · 自动分配端口</option><option value="deferred">暂不开启 SSH</option></select></label>
-    <p>CUDA 12.4 · 4 核 CPU · 16 GB 内存<br>创建后生成随机密码。开启 SSH 后可复制登录命令。${data.demo ? "<br>演示模式不会启动真实容器。" : ""}</p>`,
+    <p>CUDA 12.4 · 4 核 CPU · 16 GB 内存<br>创建后生成随机密码。开启 SSH 后可复制登录命令。</p>`,
     "创建容器",
   );
   const form = $("dialog form"),
@@ -368,7 +365,6 @@ function connection(c, password) {
   popup(
     "SSH 登录信息",
     `<b>${esc(c.name)} · ${esc(c.node.name)}</b>
-    ${data.demo ? '<p class="warning">模拟实例，仅供演示，无法实际连接。</p>' : ""}
     ${cmd ? row("公网 SSH 命令", "cmd", cmd) : "<p>当前未开放 SSH。可稍后在此开启公网连接。</p>"}${password ? row("登录密码", "password", password) + `<p>密码仅在此处展示一次，关闭前请保存。请通过安全渠道单独发送给用户。</p>` : `<p>密码仅在创建或重置时展示。重置不会断开现有 SSH 会话。</p>${btn("reset", "重置密码", "key-round", "", `data-node="${c.node.id}" data-id="${esc(c.id)}"`)}`}
     <div class="sub">${c.publicPort ? "通过公网网关连接实例，登录账号为 gpu。" : ""}</div>${toggle}`,
   );
@@ -377,7 +373,7 @@ const confirms = {
   publish: ["开启公网 SSH", "将通过公网网关开放此实例的 SSH 服务，现有密码继续有效。"],
   unpublish: ["关闭公网 SSH", "公网 SSH 会话将断开，公网端口将被释放。"],
   revoke: ["吊销节点凭证", "该节点将断开管理连接并释放所有公网端口，主机上的容器会继续运行。恢复接入需重新注册。"],
-  remove: ["移除节点", "停止采集该节点，主机上的服务将继续运行。"],
+  remove: ["移除节点", "节点凭证和未使用的令牌将失效。主机上的文件和服务会保留。"],
   stop: ["停止容器", "正在运行的任务会中断，显卡仍会为此容器保留。"],
   restart: ["重启容器", "进行中的训练和 SSH 连接将中断。"],
   reset: ["重置密码", "旧密码将失效，已登录的会话不受影响。新密码只显示一次。"],
@@ -463,10 +459,9 @@ document.addEventListener("click", async (e) => {
       );
       req.confirm = c.name;
     } else {
-      const [title, msg] = act === "remove" && !data.demo
-        ? [n.pending ? "取消注册" : "移除节点", "节点凭证和未使用的令牌将失效。主机上的文件和服务会保留。"]
-        : confirms[act];
-      popup(title, `<b>${target}</b><p class="warning">${msg}</p>`, title, true);
+      const [title, msg] = confirms[act];
+      const label = act === "remove" && n.pending ? "取消注册" : title;
+      popup(label, `<b>${target}</b><p class="warning">${msg}</p>`, label, true);
     }
     $("dialog form").onsubmit = (e) => {
       e.preventDefault();

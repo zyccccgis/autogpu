@@ -3,10 +3,7 @@ ifneq ($(wildcard .runtime/go/bin/go),)
 export PATH := $(PATH):$(CURDIR)/.runtime/go/bin
 endif
 
-.PHONY: demo test package smoke
-
-demo:
-	python3 -m cloud.server --demo
+.PHONY: test package smoke
 
 test:
 	python3 -m unittest discover -s tests -v

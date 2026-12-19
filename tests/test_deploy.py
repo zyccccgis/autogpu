@@ -22,7 +22,7 @@ class DeploymentTest(unittest.TestCase):
         server.origin = 'https://example.test'
         server.auth = b'Basic dGVzdA=='
         server.control = Mock()
-        server.control.view.return_value = {'demo':False}
+        server.control.view.return_value = {'nodes':[]}
         server.control.command.return_value = None
         worker = threading.Thread(target=server.serve_forever,daemon=True)
         worker.start()

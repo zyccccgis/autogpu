@@ -39,13 +39,11 @@ class Handler(BaseHTTPRequestHandler):
     def handle_request(self):
         host = self.headers.get('Host','')
         origin = self.server.origin
-        allowed = [urlsplit(origin).netloc] if origin else [
-            f'{h}:{self.server.server_port}' for h in ('localhost','127.0.0.1')]
-        if host not in allowed:
+        if host != urlsplit(origin).netloc:
             return self.send(403, {'error':'请求地址无效'})
-        if origin and self.path == '/agent/linux-amd64.tar.gz' and self.command=='GET' and BUNDLE.is_file():
+        if self.path == '/agent/linux-amd64.tar.gz' and self.command=='GET' and BUNDLE.is_file():
             return self.send(200,BUNDLE.read_bytes(),'application/gzip')
-        if origin and self.command=='POST' and self.path in ('/agent/enroll','/agent/poll','/agent/result'):
+        if self.command=='POST' and self.path in ('/agent/enroll','/agent/poll','/agent/result'):
             auth = self.headers.get('Authorization','')
             if not auth.startswith('Bearer '):
                 return self.send(403,{'error':'需要节点凭证'})
@@ -61,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403,{'error':'凭证无效或已过期'})
             return self.send(200,reply)
         auth = self.server.auth
-        if auth and not hmac.compare_digest(self.headers.get('Authorization','').encode(),auth):
+        if not hmac.compare_digest(self.headers.get('Authorization','').encode(),auth):
             return self.send(401, {'error':'需要管理员登录'})
         control = self.server.control
         if self.command=='GET':
@@ -71,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/state':
                 return self.send(200,control.view())
         elif self.path=='/api/action':
-            if self.headers.get('Origin') != (origin or 'http://'+host) or self.headers.get_content_type()!='application/json':
+            if self.headers.get('Origin') != origin or self.headers.get_content_type()!='application/json':
                 return self.send(403, {'error':'请求来源无效'})
             length = int(self.headers.get('Content-Length',0))
             if not 0<length<=8192:
@@ -81,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('请求格式无效')
             result = control.command(req)
             response = control.view()
-            if req['action']=='invite' and origin:
+            if req['action']=='invite':
                 response['invitation'] = dict(result,sha256=hashlib.sha256(BUNDLE.read_bytes()).hexdigest())
             else:
                 response['password'] = result
@@ -111,34 +109,26 @@ def poll(control):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--demo',action='store_true')
     parser.add_argument('--port',type=int,default=8787)
     args = parser.parse_args()
     origin = os.environ.get('AUTOGPU_ORIGIN','')
     gateway_host = os.environ.get('AUTOGPU_SSH_HOST')
-    auth = None
-    if args.demo:
-        if origin:
-            parser.error('演示模式仅限本机访问')
-    else:
-        url = urlsplit(origin)
-        if url.scheme != 'https' or not url.hostname or origin != 'https://'+url.netloc:
-            parser.error('请配置 HTTPS 来源 AUTOGPU_ORIGIN')
-        if not gateway_host or not BUNDLE.is_file():
-            parser.error('请设置 AUTOGPU_SSH_HOST 并构建 Agent 安装包')
-        password_file = os.environ.get('AUTOGPU_PASSWORD_FILE')
-        password = Path(password_file).read_text().strip() if password_file else os.environ.get('AUTOGPU_PASSWORD','')
-        if len(password)<12:
-            parser.error('请设置至少 12 位的管理员密码')
-        auth = b'Basic '+base64.b64encode(('admin:'+password).encode())
+    url = urlsplit(origin)
+    if url.scheme != 'https' or not url.hostname or origin != 'https://'+url.netloc:
+        parser.error('请配置 HTTPS 来源 AUTOGPU_ORIGIN')
+    if not gateway_host or not BUNDLE.is_file():
+        parser.error('请设置 AUTOGPU_SSH_HOST 并构建 Agent 安装包')
+    password_file = os.environ.get('AUTOGPU_PASSWORD_FILE')
+    password = Path(password_file).read_text().strip() if password_file else os.environ.get('AUTOGPU_PASSWORD','')
+    if len(password)<12:
+        parser.error('请设置至少 12 位的管理员密码')
+    auth = b'Basic '+base64.b64encode(('admin:'+password).encode())
     os.umask(0o077)
     DATA.mkdir(exist_ok=True)
-    bind = '0.0.0.0' if origin else '127.0.0.1'
-    server = ThreadingHTTPServer((bind,args.port),Handler)
+    server = ThreadingHTTPServer(('0.0.0.0',args.port),Handler)
     server.origin = origin
     server.auth = auth
-    server.control = Control(DATA/('simulation.db' if args.demo else 'live.db'), demo_mode=args.demo,
-                             gateway_host=gateway_host, routes=Path('/routes/active.json'))
+    server.control = Control(DATA/'live.db', gateway_host=gateway_host, routes=Path('/routes/active.json'))
     threading.Thread(target=poll,args=(server.control,),daemon=True).start()
-    print('演示模式' if args.demo else '管理模式',origin or f'http://127.0.0.1:{server.server_port}',flush=True)
+    print('AutoGPU',origin,flush=True)
     server.serve_forever()

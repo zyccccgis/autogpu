@@ -3,7 +3,6 @@
 从仓库根目录执行命令。项目使用 Python 3.9+ 标准库、Go 1.22+ 和原生 JavaScript。测试另需 Node.js、Bash、Make 和 OpenSSL。完整集成测试还需要 Docker。
 
 ```sh
-make demo       # 仅本地回环，默认 8787
 make test       # Python、JS 语法、Go 测试与 vet
 make package    # dist/cloud.tar.gz 和 dist/agent-linux-amd64.tar.gz
 make smoke      # 使用临时 Docker 网络和模拟 GPU
