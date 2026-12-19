@@ -79,7 +79,8 @@ assert proc.wait(timeout=20)==77;print('revoke OK')
 EOF
 docker network create --internal "$net" >/dev/null
 launch(){ name=$1; shift; docker run --detach --network "$net" --network-alias "$name" --name "$net-$name" "$@" >/dev/null; }
-launch console -v "$t/console:/app" -v "$t/routes:/routes" -w /app -e AUTOGPU_ORIGIN=https://web -e AUTOGPU_SSH_HOST=web -e AUTOGPU_SSH_MODE=shared -e AUTOGPU_PASSWORD=local-test-admin python:3.11-slim python3 -u -m cloud.server
+# Keep files in the bind mounts removable by the Linux CI runner.
+launch console --user "$(id -u):$(id -g)" -v "$t/console:/app" -v "$t/routes:/routes" -w /app -e AUTOGPU_ORIGIN=https://web -e AUTOGPU_SSH_HOST=web -e AUTOGPU_SSH_MODE=shared -e AUTOGPU_PASSWORD=local-test-admin python:3.11-slim python3 -Bu -m cloud.server
 launch gateway -v "$t/console:/app:ro" -v "$t/routes:/routes:ro" -w /app python:3.11-slim python3 -Bu -m cloud.gateway
 launch web -e PUBLIC_IP=web -v "$t/certs:/etc/letsencrypt:ro" -v "$t/console/cloud/nginx/edge.conf.stream-template:/etc/nginx/templates/edge.conf.stream-template:ro" -v "$t/console/cloud/nginx/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro" nginx:stable-alpine
 launch agent -v "$t/agent:/node:ro" -w /node -e SSL_CERT_FILE=/node/ca.pem python:3.11-slim sh -ec 'ln -s /usr/local/bin/python3 /usr/bin/python3; ln -s /node/docker /usr/bin/docker; ln -s /node/nvidia-smi /usr/bin/nvidia-smi; mkdir /var/lib/autogpu-agent; python3 -u test.py'
