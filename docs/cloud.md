@@ -1,6 +1,6 @@
 # 公网控制台部署
 
-目标环境为 Linux 云服务器、Docker Engine 和 Compose v2。默认安装路径是 `/opt/autogpu`。这里的步骤适用于空目录，已有环境请走[升级流程](upgrade.md)。
+目标环境为 Linux 云服务器、Docker Engine 和 Compose v2。默认安装路径是 `/opt/autogpu`。请准备一个空目录，并安装 OpenSSL。
 
 ## 1. 上传云端部署包
 
@@ -21,7 +21,7 @@ sudo cp .env.example .env
 sudoedit .env
 ```
 
-`PUBLIC_IP` 填与证书匹配的域名或公网 IPv4，不带协议、端口或路径。`RELAY_UID` 和 `RELAY_GID` 是非特权容器用户的数字 ID，默认均为 10001。请核对主机上没有其他用户占用这些 ID。只使用 Agent 时，保留 `GPU_IP`、`RELAY_DIR` 和 `RELAY_NAME` 的注释。
+`PUBLIC_IP` 填与证书匹配的域名或公网 IPv4，不带协议、端口或路径。控制台和网关使用 UID 和 GID 均为 10001 的非特权用户，请确认这两个 ID 在主机上未被其他用户或组占用。
 
 ## 2. 初始化并配置证书
 
@@ -30,7 +30,7 @@ sudo docker compose config --quiet
 sudo ./cloud/ops/init.sh
 ```
 
-初始化脚本生成管理员密码、管理密钥和数据目录。已检测到部署数据时脚本会退出。管理密钥供传统 SSH 接入使用，Agent 节点无需分发管理公钥。
+初始化脚本生成管理员密码并创建数据目录。请勿重复执行。
 
 以下命令使用已有可信证书。请将源路径替换为实际文件，并确保完整证书链匹配 `PUBLIC_IP`。
 
@@ -65,14 +65,13 @@ sudo docker compose ps
 
 ## 多个实例同时开放 SSH
 
-在 `.env` 中设置 `COMPOSE_FILE=compose.yaml:compose.pool.yaml`，为可信客户端放行 TCP 44607–44616，然后执行 `sudo docker compose up -d --wait`。新分配使用独立端口，已分配的 443 路由继续生效。切回共享模式前先关闭所有独立端口映射。重建网关可能中断现有 SSH 会话。
+在 `.env` 中设置 `COMPOSE_FILE=compose.yaml:compose.pool.yaml`，为可信客户端放行 TCP 44607–44616，然后执行 `sudo docker compose up -d --wait`。端口池最多同时为 10 个实例分配公网 SSH 端口。
 
 ## 日常维护
 
 ```sh
 sudo docker compose logs --tail 40 console gateway web
 sudo openssl x509 -in .runtime/certs/live/autogpu/fullchain.pem -noout -dates
-sudo ./cloud/ops/backup.sh /opt/autogpu
 ```
 
-`.runtime/db/live.db` 保存节点、监控、事件和端口分配。`.runtime/routes/active.json` 由控制台写入，网关只读。路由超过 75 秒未更新时网关断开连接。备份范围和恢复方法见[升级指南](upgrade.md)。
+`.runtime/db/live.db` 保存节点、监控、事件和端口分配。`.runtime/routes/active.json` 由控制台写入，网关只读。路由超过 75 秒未更新时网关断开连接。

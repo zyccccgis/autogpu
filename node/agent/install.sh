@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 state=/var/lib/autogpu-agent
 app=/opt/autogpu-agent
 user=autogpu-agent
-[[ ! -e $state/config.json && ! -e /opt/autogpu-node/.managed ]] || { echo '已接入过 AutoGPU，请勿重复安装'; exit 1; }
+[[ ! -e $state/config.json ]] || { echo '已接入过 AutoGPU，请勿重复安装'; exit 1; }
 for tool in /usr/bin/docker /usr/bin/nvidia-smi /usr/bin/python3 systemctl runuser; do command -v "$tool" >/dev/null || { echo "缺少 $tool"; exit 1; }; done
 getent group docker >/dev/null
 nvidia-smi -L

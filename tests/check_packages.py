@@ -28,6 +28,9 @@ with tarfile.open(fileobj=BytesIO(bundle)) as archive:
 assert set(node) == {'autogpu-agent', 'autogpu-agent.service', 'install.sh', 'LICENSE',
                      'node.py', 'remote.py', 'bridge.py', 'images/Dockerfile', 'images/entrypoint.sh'}
 assert node['autogpu-agent'][:6] == b'\x7fELF\x02\x01' and node['autogpu-agent'][18:20] == b'\x3e\x00'
-assert node['remote.py'] == cloud['node/runtime/remote.py']
+assert b'ListenAddress=127.0.0.1' in node['images/entrypoint.sh']
+assert not any(path.startswith('node/') for path in cloud)
+for helper in ('remote.py', 'node.py', 'bridge.py'):
+    assert node[helper] == (Path('node/runtime') / helper).read_bytes()
 assert cloud['cloud/static/index.html'] and cloud['cloud/static/LUCIDE-LICENSE']
 print('Cloud and Linux amd64 node packages OK')

@@ -41,9 +41,8 @@ def snapshot(data):
         require(isinstance(c.get('name'),str) and isinstance(c.get('id'),str))
         require(re.fullmatch('GPU-[a-fA-F0-9-]{36}', str(c.get('gpu'))))
         require(c.get('state') in ('running','created','paused','exited','dead','removing','restarting'))
-        require(type(c.get('port')) is int and 22000 <= c['port'] <= 22999)
-        require(c.get('image') == 'autogpu-ssh:1' and c.get('internal') is True)
-        result['containers'].append({k:c[k] for k in ('id','gpu','state','port','image','internal','name')})
+        require(c.get('image') == 'autogpu-ssh:1')
+        result['containers'].append({k:c[k] for k in ('id','gpu','state','image','name')})
     for items in result.values():
         require(len({x['id'] for x in items}) == len(items))
     return result
@@ -55,10 +54,6 @@ class Agents:
         self.db = control.db
         self.cv = threading.Condition(control.lock)
         self.jobs = {}
-        self.db.executescript('''
-            CREATE TABLE IF NOT EXISTS agents(node INTEGER PRIMARY KEY, team TEXT NOT NULL,
-                invitation TEXT UNIQUE, expires INTEGER, credential TEXT UNIQUE, channel TEXT UNIQUE);
-        ''')
 
     def invite(self, name, team):
         token = secrets.token_hex(32)
@@ -66,15 +61,8 @@ class Agents:
         with self.cv:
             if self.db.execute('SELECT 1 FROM nodes WHERE name=?',(name,)).fetchone():
                 raise ValueError('节点名称已存在')
-            self.db.execute('BEGIN IMMEDIATE')
-            try:
-                node = self.db.execute('INSERT INTO nodes(name,host,user,port,data,updated,error) VALUES(?,?,?,?,?,?,?)',
-                    (name,'agent-'+secrets.token_hex(12),'agent',0,'{"gpus":[],"containers":[]}',0,'等待注册')).lastrowid
-                self.db.execute('INSERT INTO agents VALUES(?,?,?,?,NULL,NULL)',(node,team,digest(token),expiry))
-                self.db.execute('COMMIT')
-            except Exception:
-                self.db.execute('ROLLBACK')
-                raise
+            node = self.db.execute('INSERT INTO nodes(name,team,data,updated,error,invitation,expires) VALUES(?,?,?,?,?,?,?)',
+                (name,team,'{"gpus":[],"containers":[]}',0,'等待注册',digest(token),expiry)).lastrowid
             self.app.log('invite',name)
             return dict(node=node, token=token, expires=expiry)
 
@@ -84,12 +72,12 @@ class Agents:
         data = snapshot(body.get('data'))
         key, channel = digest(secret), digest(digest('ssh:'+secret))
         with self.cv:
-            row = self.db.execute('SELECT node,name FROM agents JOIN nodes ON nodes.id=agents.node '
+            row = self.db.execute('SELECT id,name FROM nodes '
                 'WHERE invitation=? AND expires>?',(digest(token),int(time.time()))).fetchone()
-            if not row or self.db.execute('SELECT 1 FROM agents WHERE credential=?',(key,)).fetchone():
+            if not row or self.db.execute('SELECT 1 FROM nodes WHERE credential=?',(key,)).fetchone():
                 raise PermissionError()
-            self.db.execute('UPDATE agents SET credential=?,channel=?,invitation=NULL WHERE node=?', (key,channel,row['node']))
-            self.save(row['node'],data)
+            self.db.execute('UPDATE nodes SET credential=?,channel=?,invitation=NULL,expires=NULL WHERE id=?', (key,channel,row['id']))
+            self.save(row['id'],data)
             self.app.log('enroll',row['name'])
         return {}
 
@@ -112,16 +100,16 @@ class Agents:
                 self.cv.notify_all()
 
     def handle(self, path, token, body):
-        if not self.app.identity or not self.app.gateway_host or not re.fullmatch(HEX,token):
+        if self.app.demo or not re.fullmatch(HEX,token):
             raise PermissionError()
         if path == 'enroll':
             return self.enroll(token, body)
         with self.cv:
             key = digest(token)
-            row = self.db.execute('SELECT node FROM agents WHERE credential=?',(key,)).fetchone()
+            row = self.db.execute('SELECT id FROM nodes WHERE credential=?',(key,)).fetchone()
             if not row:
                 raise PermissionError()
-            node = row['node']
+            node = row['id']
             job = self.jobs.get(node)
             if path == 'result':
                 if not job or not job.get('sent') or job['id'] != body.get('id') or 'result' in job:

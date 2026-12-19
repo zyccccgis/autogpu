@@ -10,8 +10,8 @@ python3 scripts/archive.py "$archive" . \
   cloud/Dockerfile cloud/{__init__,agents,control,demo,gateway,server}.py \
   cloud/static/{index.html,app.js,icons.svg,style.css,LUCIDE-LICENSE} \
   cloud/nginx/{edge.conf.stream-template,nginx.conf.template} \
-  cloud/ops/{init.sh,autogpu-renew.service,autogpu-renew.timer,prepare-gateway.sh,backup.sh} \
-  node/runtime/remote.py dist/agent-linux-amd64.tar.gz
+  cloud/ops/{init.sh,autogpu-renew.service,autogpu-renew.timer} \
+  dist/agent-linux-amd64.tar.gz
 chmod 644 "$archive"
 mv "$archive" dist/cloud.tar.gz
 printf 'Cloud: dist/cloud.tar.gz\nNode:  dist/agent-linux-amd64.tar.gz\n'

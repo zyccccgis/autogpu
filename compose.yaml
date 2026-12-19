@@ -5,9 +5,6 @@ services:
     build:
       dockerfile: cloud/Dockerfile
       context: .
-      args:
-        RELAY_UID: ${RELAY_UID:?}
-        RELAY_GID: ${RELAY_GID:?}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -16,16 +13,11 @@ services:
       AUTOGPU_SSH_MODE: shared
       AUTOGPU_SSH_HOST: ${SSH_HOST:-${PUBLIC_IP:?}}
       AUTOGPU_ORIGIN: https://${PUBLIC_IP:?}
-      AUTOGPU_RELAY_NAME: ${RELAY_NAME:-relay-node}
       AUTOGPU_PASSWORD_FILE: /config/admin
-      AUTOGPU_IDENTITY: /config/id_ed25519
-      AUTOGPU_KNOWN_HOSTS: /config/known_hosts
-      AUTOGPU_RELAY_HOST: ${GPU_IP:-}
     volumes:
       - ./.runtime/config:/config:ro
       - ./.runtime/db:/app/.data
       - ./.runtime/routes:/routes
-      - ${RELAY_DIR:-./.runtime/relay}:/relay:ro
     healthcheck:
       test: ['CMD', 'python3', '-c', 'import socket;socket.create_connection(("localhost",8787),2).close()']
       interval: 15s
@@ -42,12 +34,8 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 128
     mem_limit: 384m
-    environment:
-      AUTOGPU_RELAY_HOST: ${GPU_IP:-}
     volumes:
-      - ./.runtime/gateway:/gateway:ro
       - ./.runtime/routes:/routes:ro
-      - ${RELAY_DIR:-./.runtime/relay}:/relay:ro
     depends_on: [console]
   web:
     image: nginx:stable

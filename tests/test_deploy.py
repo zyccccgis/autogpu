@@ -1,36 +1,21 @@
-import json
 import http.client
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from http.server import ThreadingHTTPServer
 
-from cloud.control import ssh
 from node.runtime.node import validate
 from cloud.server import Handler
 
 
 class DeploymentTest(unittest.TestCase):
     def test_node_restricts_actions(self):
-        ip = '10.1.1.1'
-        good = dict(action='create', host=ip, gpu='GPU-'+'a'*36, name='torch-1', port=22000)
-        self.assertEqual(validate(dict(good, image='another'), ip), good)
-        for update in [dict(host='0.0.0.0'), dict(name='--privileged'), dict(port=22),
-                       dict(action='exec'), dict(action='rm', id='not-an-id')]:
+        good = dict(action='create', gpu='GPU-'+'a'*36, name='torch-1')
+        self.assertEqual(validate(good), good)
+        for update in [dict(host='0.0.0.0'), dict(name='--privileged'), dict(port=22), dict(internal=True),
+                       dict(image='another'), dict(action='exec'), dict(action='rm', id='not-an-id')]:
             with self.subTest(update=update), self.assertRaises(ValueError):
-                validate(dict(good, **update), ip)
-
-    @patch.dict('os.environ', AUTOGPU_RELAY_HOST='10.1.1.1', AUTOGPU_KNOWN_HOSTS='/config/known_hosts')
-    @patch('cloud.control.subprocess.run')
-    def test_relay_uses_only_json(self, run):
-        run.return_value = Mock(returncode=0, stdout='{"gpus":[],"containers":[]}')
-        target = dict(host='10.1.1.1', user='autogpu-node', port=22)
-        ssh(target, {'action':'inspect'}, '/config/id_ed25519')
-        self.assertEqual(json.loads(run.call_args.kwargs['input']), {'action':'inspect'})
-        self.assertIn('StrictHostKeyChecking=yes',run.call_args.args[0])
-        self.assertIn('ProxyCommand=/bin/nc -U /relay/ssh.sock',run.call_args.args[0])
-        with self.assertRaises(ValueError):
-            ssh(dict(target,user='root'), {'action':'inspect'}, '/config/id_ed25519')
+                validate(dict(good, **update))
 
     def test_web_auth_and_origin(self):
         server = ThreadingHTTPServer(('127.0.0.1',0), Handler)

@@ -1,16 +1,16 @@
-"""TCP relay. Only the console writes routes. SSH authentication stays in sshd."""
+"""Agent-backed TCP gateway. Only the console writes routes. SSH authentication stays in sshd."""
 import asyncio
 from collections import deque
 import ipaddress
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import time
 
 PORTS = range(44607, 44617)
 TTL = 75
+ROUTE = re.compile('[0-9a-f]{64}:[0-9a-f]{64}')
 
 
 def read_routes(path):
@@ -18,19 +18,11 @@ def read_routes(path):
         data = json.loads(path.read_bytes())
         if not 0 <= time.time() - data['updated'] < TTL:
             return {}
-        return {int(port): cid for port, cid in data['routes'].items()
-                if (int(port) == 443 or int(port) in PORTS) and isinstance(cid,str) and re.fullmatch('(?:[0-9a-f]{64}:)?[0-9a-f]{64}', cid)}
+        return {int(port): route for port, route in data['routes'].items()
+                if (int(port) == 443 or int(port) in PORTS)
+                and isinstance(route, str) and ROUTE.fullmatch(route)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
-
-
-def command(host, cid):
-    return ['ssh', '-T', '-F', '/dev/null', '-i', '/gateway/id_ed25519',
-            '-o', 'ProxyCommand=/bin/nc -U /relay/ssh.sock', '-o', 'IdentitiesOnly=yes',
-            '-o', 'UserKnownHostsFile=/gateway/known_hosts', '-o', 'StrictHostKeyChecking=yes',
-            '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=6',
-            '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=3',
-            'autogpu-node@'+host, 'connect', cid]
 
 
 async def pump(reader, writer):
@@ -40,8 +32,7 @@ async def pump(reader, writer):
 
 
 class Gateway:
-    def __init__(self, host=None):
-        self.host = str(ipaddress.IPv4Address(host)) if host else None
+    def __init__(self):
         self.servers = {}
         self.clients = {}
         self.waiters = {}
@@ -121,34 +112,27 @@ class Gateway:
             self.available.clear()
             await self.available.wait()
 
-    async def connect(self, port, cid, reader, writer):
+    async def connect(self, port, route, reader, writer):
         task = asyncio.current_task()
-        proc = upstream = None
+        upstream = None
         pumps = []
         try:
             if port == 443:
                 ip, prefix = await asyncio.wait_for(self.shared_client(reader), 5)
             else:
                 ip, prefix = writer.get_extra_info('peername')[0], b''
-            if self.servers.get(port, (None,))[0] != cid or not self.admit(ip):
+            if self.servers.get(port, (None,))[0] != route or not self.admit(ip):
                 return
             self.clients[task] = port
             # Do not pass untrusted bytes to a node until the instance SSH banner arrives.
-            if ':' in cid:
-                source, upstream = await asyncio.wait_for(self.pair(cid), 12)
-                sink = upstream
-            else:
-                proc = await asyncio.create_subprocess_exec(*command(self.host, cid),
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL)
-                source, sink = proc.stdout, proc.stdin
+            source, upstream = await asyncio.wait_for(self.pair(route), 12)
             banner = await asyncio.wait_for(source.readline(), 15)
             if not banner.startswith(b'SSH-2.0-') or len(banner) > 255:
                 print('Instance SSH unavailable on port', port)
                 return
             writer.write(banner)
-            sink.write(prefix)
-            pumps = [asyncio.create_task(pump(reader, sink)),
+            upstream.write(prefix)
+            pumps = [asyncio.create_task(pump(reader, upstream)),
                      asyncio.create_task(pump(source, writer))]
             await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError):
@@ -161,35 +145,27 @@ class Gateway:
             await asyncio.gather(*pumps, return_exceptions=True)
             if upstream:
                 upstream.close()
-            if proc and proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                await proc.communicate()
 
     async def sync(self, routes, bind='0.0.0.0'):
-        # A bare container ID belongs to the optional SSH relay, never to an agent.
-        if not self.host:
-            routes = {port: cid for port, cid in routes.items() if ':' in cid}
-        for port, (cid, server) in list(self.servers.items()):
-            if routes.get(port) != cid:
+        routes = {port: route for port, route in routes.items() if ROUTE.fullmatch(route)}
+        for port, (route, server) in list(self.servers.items()):
+            if routes.get(port) != route:
                 del self.servers[port]
                 server.close()
                 for task, active in list(self.clients.items()):
                     if active == port:
                         task.cancel()
                 await server.wait_closed()
-        for port, cid in routes.items():
+        for port, route in routes.items():
             if port not in self.servers:
-                async def handler(reader, writer, p=port, c=cid):
+                async def handler(reader, writer, p=port, c=route):
                     await self.connect(p, c, reader, writer)
                 server = await asyncio.start_server(handler, bind, 4443 if port == 443 else port, backlog=32)
-                self.servers[port] = (cid, server)
+                self.servers[port] = (route, server)
 
 
 async def main():
-    gateway = Gateway(os.environ.get('AUTOGPU_RELAY_HOST'))
+    gateway = Gateway()
     listener = await asyncio.start_server(gateway.agent, '0.0.0.0', 8789, limit=8192)
     while listener.is_serving():
         await gateway.sync(read_routes(Path('/routes/active.json')))

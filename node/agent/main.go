@@ -67,14 +67,7 @@ func (c config) post(path, token string, body map[string]any) (job, error) {
 func collect(task json.RawMessage) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 48*time.Second)
 	defer cancel()
-	var action struct {
-		Action   string
-		Internal bool
-	}
-	if json.Unmarshal(task, &action) != nil || (action.Action == "create" && !action.Internal) {
-		return map[string]any{"error": "Agent 禁止宿主机端口映射"}
-	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-Es", "node.py", "127.0.0.1")
+	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-Es", "node.py")
 	cmd.Stdin = bytes.NewReader(task)
 	out, err := cmd.Output()
 	var data map[string]any
@@ -184,8 +177,7 @@ func (c config) sessions() {
 
 func bridge(conn io.ReadWriteCloser, id string) {
 	defer conn.Close()
-	cmd := exec.Command("/usr/bin/python3", "-Is", "bridge.py")
-	cmd.Env = append(os.Environ(), "SSH_ORIGINAL_COMMAND=connect "+id)
+	cmd := exec.Command("/usr/bin/python3", "-Is", "bridge.py", id)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return

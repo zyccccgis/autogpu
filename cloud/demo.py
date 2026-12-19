@@ -2,20 +2,28 @@
 import math
 import random
 import secrets
-from node.runtime.remote import check_create, check_action, IMAGE
 
 
 def create(data, req):
-    check_create(data, req)
-    data['containers'].append(dict(id=secrets.token_hex(12), state='running', image=IMAGE,
-        **{k: req[k] for k in ('name', 'gpu', 'host', 'port')}))
+    if not any(g['id'] == req['gpu'] for g in data['gpus']):
+        raise ValueError('找不到指定显卡')
+    for c in data['containers']:
+        if c['gpu'] == req['gpu']:
+            raise ValueError('该 GPU 已分配')
+        if c['name'] == req['name']:
+            raise ValueError('容器名称已占用')
+    data['containers'].append(dict(id=secrets.token_hex(32), state='running', image='autogpu-ssh:1',
+                                   name=req['name'], gpu=req['gpu']))
 
 
 def change(data, req):
     if req['action'] == 'create':
         create(data, req)
     elif req['action'] != 'inspect':
-        target = check_action(data, req)
+        target = next(c for c in data['containers'] if c['id'] == req['id'])
+        expected = 'exited' if req['action'] in ('start', 'rm') else 'running'
+        if target['state'] != expected:
+            raise ValueError('当前状态不支持此操作')
         if req['action'] == 'rm':
             data['containers'].remove(target)
         elif req['action'] != 'reset':
@@ -23,13 +31,13 @@ def change(data, req):
     return data
 
 
-def node(index, host, model='RTX 4090', count=1, names=()):
+def node(index, model='RTX 4090', count=1, names=()):
     data = {'gpus': [], 'containers': []}
     for i in range(count):
         uid = f'GPU-DEMO-{index}-{i}'
         data['gpus'].append(dict(id=uid, name='NVIDIA '+model, total=24576, util=0, used=0, temp=31, power=23))
         if i < len(names):
-            create(data, dict(name=names[i], gpu=uid, port=22001+i, host=host))
+            create(data, dict(name=names[i], gpu=uid))
     return data
 
 

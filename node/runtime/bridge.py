@@ -1,4 +1,4 @@
-"""Forced SSH command for the data-plane key. Never read commands from stdin."""
+"""Connect the Agent data channel to a running instance by container ID."""
 import json
 import os
 import re
@@ -25,10 +25,9 @@ with socket.create_connection(('127.0.0.1',22),5) as ssh:
 '''
 
 
-def target(command):
-    if not re.fullmatch(r'connect [0-9a-f]{64}', command):
+def target(cid):
+    if not re.fullmatch(r'[0-9a-f]{64}', cid):
         raise ValueError('invalid destination')
-    cid = command.split()[1]
     info, = json.loads(subprocess.check_output(
         ['/usr/bin/docker', 'inspect', '--type', 'container', cid], timeout=6))
     if (info['Id'] != cid or info['Config']['Labels'].get('io.autogpu.managed') != '1'
@@ -40,8 +39,8 @@ def target(command):
 
 if __name__ == '__main__':
     try:
-        cid = target(os.environ.get('SSH_ORIGINAL_COMMAND', ''))
-    except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.SubprocessError):
+        cid = target(sys.argv[1])
+    except (IndexError, ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.SubprocessError):
         sys.exit(1)
     os.execl('/usr/bin/docker', 'docker', 'exec', '-i', '--user', 'gpu', cid,
              '/usr/bin/python3', '-I', '-S', '-c', CONNECT)

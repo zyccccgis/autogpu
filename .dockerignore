@@ -10,6 +10,5 @@
 !cloud/static/style.css
 !cloud/static/icons.svg
 !cloud/static/LUCIDE-LICENSE
-!node/runtime/remote.py
 !dist/agent-linux-amd64.tar.gz
 !LICENSE

@@ -35,7 +35,7 @@ if op=='ps': print(cid if state.exists() else '')
 elif op=='inspect': print(json.dumps([json.loads(state.read_text())]))
 elif op=='run':
     labels=dict(x.split('=',1) for x in sys.argv if x.startswith('io.autogpu.'))
-    assert '--publish' not in sys.argv
+    assert '--publish' not in sys.argv and set(labels) == {'io.autogpu.managed', 'io.autogpu.gpu'}
     state.write_text(json.dumps(dict(Id=cid,Name='/training',Config=dict(Image='autogpu-ssh:1',Labels=labels),HostConfig=dict(NetworkMode='bridge'),State=dict(Status='running'))));print(cid)
 elif op=='exec':
     if 'gpu' in sys.argv:
@@ -79,7 +79,7 @@ assert proc.wait(timeout=20)==77;print('revoke OK')
 EOF
 docker network create --internal "$net" >/dev/null
 launch(){ name=$1; shift; docker run --detach --network "$net" --network-alias "$name" --name "$net-$name" "$@" >/dev/null; }
-launch console -v "$t/console:/app" -v "$t/routes:/routes" -w /app -e AUTOGPU_ORIGIN=https://web -e AUTOGPU_SSH_HOST=web -e AUTOGPU_SSH_MODE=shared -e AUTOGPU_PASSWORD=local-test-admin -e AUTOGPU_IDENTITY=/etc/hosts python:3.11-slim python3 -u -m cloud.server
+launch console -v "$t/console:/app" -v "$t/routes:/routes" -w /app -e AUTOGPU_ORIGIN=https://web -e AUTOGPU_SSH_HOST=web -e AUTOGPU_SSH_MODE=shared -e AUTOGPU_PASSWORD=local-test-admin python:3.11-slim python3 -u -m cloud.server
 launch gateway -v "$t/console:/app:ro" -v "$t/routes:/routes:ro" -w /app python:3.11-slim python3 -Bu -m cloud.gateway
 launch web -e PUBLIC_IP=web -v "$t/certs:/etc/letsencrypt:ro" -v "$t/console/cloud/nginx/edge.conf.stream-template:/etc/nginx/templates/edge.conf.stream-template:ro" -v "$t/console/cloud/nginx/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro" nginx:stable-alpine
 launch agent -v "$t/agent:/node:ro" -w /node -e SSL_CERT_FILE=/node/ca.pem python:3.11-slim sh -ec 'ln -s /usr/local/bin/python3 /usr/bin/python3; ln -s /node/docker /usr/bin/docker; ln -s /node/nvidia-smi /usr/bin/nvidia-smi; mkdir /var/lib/autogpu-agent; python3 -u test.py'

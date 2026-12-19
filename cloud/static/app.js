@@ -250,19 +250,14 @@ function nodePanel() {
         .map((m) => `${m} × ${n.gpus.filter((g) => model(g) === m).length}`)
         .join("<br>");
       return (
-        `<tr><td><button class="host" data-act="toggle" data-node="${n.id}">${icon(open ? "chevron-down" : "chevron-right")}<span>${esc(n.name)}<small>${n.agent ? esc(["Agent", n.team].filter(Boolean).join(" · ")) : esc(n.host)}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
+        `<tr><td><button class="host" data-act="toggle" data-node="${n.id}">${icon(open ? "chevron-down" : "chevron-right")}<span>${esc(n.name)}<small>${esc([data.demo ? "模拟节点" : "Agent", n.team].filter(Boolean).join(" · "))}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
         (open
-          ? `<tr><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(n.containers.find((c) => c.gpu === g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.agent && n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${n.agent && !n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
+          ? `<tr><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(n.containers.find((c) => c.gpu === g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${!data.demo && !n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
           : "")
       );
     })
     .join("");
-  return `<section class="card"><div class="bar"><h2>节点列表 <em>${nodes().length}</em></h2>${page === "home" ? '<a href="#nodes">查看全部 ' + icon("arrow-right") + "</a>" : ""}</div>${rows ? table(["节点名称 / IP", "状态", "GPU 配置", "GPU 利用率", "显存占用", "容器数", "操作"], rows) : empty("暂无节点，请先添加 Linux 主机")}</section>`;
-}
-function endpoint(c) {
-  if (c.publicPort) return { host: c.node.gateway, port: c.publicPort, type: "公网" };
-  if (!c.internal) return { host: c.host, port: c.port, type: "内网" };
-  return null;
+  return `<section class="card"><div class="bar"><h2>节点列表 <em>${nodes().length}</em></h2>${page === "home" ? '<a href="#nodes">查看全部 ' + icon("arrow-right") + "</a>" : ""}</div>${rows ? table(["节点名称", "状态", "GPU 配置", "GPU 利用率", "显存占用", "容器数", "操作"], rows) : empty("暂无节点，请先添加 Linux 主机")}</section>`;
 }
 function containerPanel() {
   const rows = containers()
@@ -272,8 +267,7 @@ function containerPanel() {
       const gpu = c.node.gpus.findIndex((g) => g.id === c.gpu);
       const action = (id, t) =>
         btn(id, t, "", id === "rm" ? "link danger" : "link", attr);
-      const dest = endpoint(c);
-      const address = dest ? `${esc(dest.host)}:${esc(dest.port)}<small>${dest.type}${!run || c.node.error ? " · 暂停" : ""}</small>` : "公网已关闭";
+      const address = c.publicPort ? `${esc(data.gateway)}:${esc(c.publicPort)}<small>公网${!run || c.node.error ? " · 暂停" : ""}</small>` : "公网已关闭";
       return `<tr><td><b>${esc(c.name)}</b><small>${esc(c.image)}</small></td><td>${esc(c.node.name)}</td><td>GPU ${gpu}</td><td>${badge(c.node.error ? "未知" : run ? "运行中" : c.state === "exited" ? "已停止" : c.state, run && !c.node.error)}</td><td>${address}</td><td><div class="actions">${c.node.error ? "—" : run ? action("ssh", "SSH") + action("restart", "重启") + action("stop", "停止") + action("rm", "删除") : action("start", "启动") + action("rm", "删除")}</div></td></tr>`;
     })
     .join("");
@@ -291,13 +285,11 @@ function closeDialog() {
   dialog.innerHTML = "";
 }
 function addForm() {
-  if (!data.agentEnabled) return sshForm();
   popup("添加 GPU 节点", `
-    <p>在新主机上安装 Agent。节点主动连接管理端，无需开放主机 SSH 端口。请勿在已接入的主机上重复安装。</p>
+    <p>${data.demo ? "演示模式将创建一个模拟节点。" : "在 GPU 主机上安装 Agent，节点会主动连接管理端。"}</p>
     <label>节点名称<input name="name" required maxlength="40" placeholder="gpu-node-02"></label>
     <label>分组（可选）<input name="team" maxlength="40" placeholder="例如 杭州实验室"></label>
-    <div class="sub">Linux x86_64 · systemd · NVIDIA 驱动 · Docker 与 NVIDIA Container Toolkit · Python 3</div>
-    <button type="button" class="link" data-act="ssh-add">使用已有 SSH 管理密钥接入</button>`, "生成安装命令");
+    ${data.demo ? "" : '<div class="sub">Linux x86_64 · systemd · NVIDIA 驱动 · Docker 与 NVIDIA Container Toolkit · Python 3</div>'}`, data.demo ? "添加模拟节点" : "生成安装命令");
   $("dialog form").onsubmit = (e) => {
     e.preventDefault();
     execute({ action: "invite", ...Object.fromEntries(new FormData(e.target)) });
@@ -328,19 +320,6 @@ function installation(req, invite) {
   }
   setTimeout(check, 4000);
 }
-function sshForm() {
-  popup(
-    "添加 GPU 节点",
-    `<p>${data.demo ? "演示模式将创建一个模拟节点，不会连接该地址。" : "使用管理端配置的 SSH 密钥连接，请先按接入指南验证主机身份。"}</p>
-    <label>节点名称<input required name="name" maxlength="40" placeholder="gpu-node-04"></label><label>主机内网 IPv4<input required name="host" placeholder="192.168.1.104"></label>
-    <label>Linux 管理账号<input name="user" required value="ops"></label><label>主机 SSH 端口<input name="port" type="number" min="1" max="65535" value="22" required></label>`,
-    "添加节点",
-  );
-  $("dialog form").onsubmit = (e) => {
-    e.preventDefault();
-    execute({ action: "add", ...Object.fromEntries(new FormData(e.target)) });
-  };
-}
 function createForm(node) {
   const candidates = online().filter((n) => free(n).length);
   if (!candidates.length) {
@@ -355,8 +334,7 @@ function createForm(node) {
     `<label>容器名称<input name="name" placeholder="例如 torch-dev" required maxlength="48"></label>
     <label>GPU 节点<select name="node">${candidates.map((n) => `<option value="${n.id}" ${node === n ? "selected" : ""}>${esc(n.name)} · ${free(n).length} 张可用</option>`).join("")}</select></label>
     <label>分配显卡<select name="gpu" required></select></label>
-    <label id="access">SSH 访问方式<select name="access"><option value="public">公网网关 · 自动分配端口</option><option value="private">仅内网 / VPN</option><option value="deferred">暂不开启 SSH</option></select></label>
-    <label id="private-port">内网 SSH 端口<input name="port" type="number" min="22000" max="22999" required></label>
+    <label>SSH 访问方式<select name="access"><option value="public">公网网关 · 自动分配端口</option><option value="deferred">暂不开启 SSH</option></select></label>
     <p>CUDA 12.4 · 4 核 CPU · 16 GB 内存<br>创建后生成随机密码。开启 SSH 后可复制登录命令。${data.demo ? "<br>演示模式不会启动真实容器。" : ""}</p>`,
     "创建容器",
   );
@@ -370,33 +348,19 @@ function createForm(node) {
           `<option value="${esc(g.id)}">GPU ${n.gpus.indexOf(g)} · ${model(g)} · ${g.total / 1024} GB</option>`,
       )
       .join("");
-    $("#access").hidden = !n.gateway;
-    f.access.options[1].hidden = f.access.options[1].disabled = !!n.agent;
-    f.access.options[2].hidden = f.access.options[2].disabled = !n.agent;
-    f.access.value = n.gateway ? "public" : "private";
-    f.access.onchange = () => {
-      const useGateway = f.access.value !== "private";
-      $("#private-port").hidden = useGateway;
-      f.port.disabled = useGateway;
-    };
-    f.access.onchange();
-    let port = 22001;
-    while (n.containers.some((c) => c.port === port) || port === n.port) port++;
-    f.port.value = port;
   }
   selectNode();
   f.node.onchange = selectNode;
   form.onsubmit = (e) => {
     e.preventDefault();
     const { access, ...values } = Object.fromEntries(new FormData(form));
-    execute({ action: "create", ...values, public: access === "public", deferred: access === "deferred" });
+    execute({ action: "create", ...values, public: access === "public" });
   };
 }
 function connection(c, password) {
-  const dest = endpoint(c);
-  const cmd = dest && `ssh -p ${dest.port} gpu@${dest.host}`;
+  const cmd = c.publicPort && `ssh -p ${c.publicPort} gpu@${data.gateway}`;
   const attr = `data-node="${c.node.id}" data-id="${esc(c.id)}"`;
-  const toggle = !c.node.gateway ? "" : c.publicPort
+  const toggle = c.publicPort
     ? btn("unpublish", "关闭公网 SSH", "", "link danger", attr)
     : btn("publish", "开启公网 SSH", "", "link", attr);
   const row = (title, id, v) =>
@@ -405,13 +369,13 @@ function connection(c, password) {
     "SSH 登录信息",
     `<b>${esc(c.name)} · ${esc(c.node.name)}</b>
     ${data.demo ? '<p class="warning">模拟实例，仅供演示，无法实际连接。</p>' : ""}
-    ${dest ? row(`${dest.type} SSH 命令`, "cmd", cmd) : "<p>当前未开放 SSH。可稍后在此开启公网连接。</p>"}${password ? row("登录密码", "password", password) + `<p>密码仅在此处展示一次，关闭前请保存。请通过安全渠道单独发送给用户。</p>` : `<p>密码仅在创建或重置时展示。重置不会断开现有 SSH 会话。</p>${btn("reset", "重置密码", "key-round", "", `data-node="${c.node.id}" data-id="${esc(c.id)}"`)}`}
-    <div class="sub">${c.publicPort ? "通过阿里云网关连接实例，登录账号为 gpu。" : dest ? "用户需要通过局域网或 VPN 访问节点。" : ""}</div>${toggle}`,
+    ${cmd ? row("公网 SSH 命令", "cmd", cmd) : "<p>当前未开放 SSH。可稍后在此开启公网连接。</p>"}${password ? row("登录密码", "password", password) + `<p>密码仅在此处展示一次，关闭前请保存。请通过安全渠道单独发送给用户。</p>` : `<p>密码仅在创建或重置时展示。重置不会断开现有 SSH 会话。</p>${btn("reset", "重置密码", "key-round", "", `data-node="${c.node.id}" data-id="${esc(c.id)}"`)}`}
+    <div class="sub">${c.publicPort ? "通过公网网关连接实例，登录账号为 gpu。" : ""}</div>${toggle}`,
   );
 }
 const confirms = {
-  publish: ["开启公网 SSH", "将通过阿里云网关开放此实例的 SSH 服务，现有密码继续有效。"],
-  unpublish: ["关闭公网 SSH", "公网 SSH 会话将断开，公网端口将被释放。已有的内网映射不受影响。"],
+  publish: ["开启公网 SSH", "将通过公网网关开放此实例的 SSH 服务，现有密码继续有效。"],
+  unpublish: ["关闭公网 SSH", "公网 SSH 会话将断开，公网端口将被释放。"],
   revoke: ["吊销节点凭证", "该节点将断开管理连接并释放所有公网端口，主机上的容器会继续运行。恢复接入需重新注册。"],
   remove: ["移除节点", "停止采集该节点，主机上的服务将继续运行。"],
   stop: ["停止容器", "正在运行的任务会中断，显卡仍会为此容器保留。"],
@@ -426,7 +390,7 @@ async function execute(req) {
   try {
     const secret = await load(req);
     closeDialog();
-    if (req.action === "invite") return installation(req, secret);
+    if (req.action === "invite" && secret) return installation(req, secret);
     if (secret || req.action === "publish" || req.action === "unpublish") {
       const c = containers().find(
         (c) =>
@@ -460,7 +424,6 @@ document.addEventListener("click", async (e) => {
   if (act === "refresh") execute({ action: "refresh" });
   if (act === "close") closeDialog();
   if (act === "add") addForm();
-  if (act === "ssh-add") sshForm();
   if (act === "create" || act === "allocate") createForm(n);
   if (act === "range") {
     range = Number(value);
@@ -474,7 +437,7 @@ document.addEventListener("click", async (e) => {
   if (act === "help")
     popup(
       "接入指南",
-      data.agentEnabled ? `<p>在 GPU 节点页点击添加节点，填写名称并生成安装命令。请在新主机运行命令，按照终端提示输入一次性令牌。</p><p>节点上线后即可创建容器。Agent 使用公网网关，多个实例同时开放 SSH 时需启用独立端口池。</p>` : `<p>1. 在 Linux 节点准备 NVIDIA 驱动、Container Toolkit、Docker、Python 3 和 OpenSSH。</p><p>2. 将仓库的 node/images 目录复制到节点，保留目录名 images，执行</p><code>docker build -t autogpu-ssh:1 images</code><p>3. 从管理端使用专用密钥登录一次，核对并保存主机指纹。按 README 启动管理模式，添加节点。</p><p>4. 创建容器，将 SSH 命令和独立密码交给用户。已接入公网网关的节点可自动分配公网端口，其他节点需内网或 VPN。</p>`,
+      `<p>在 GPU 节点页点击添加节点，填写名称并生成安装命令。请在新主机运行命令，按照终端提示输入一次性令牌。</p><p>节点上线后即可创建容器。Agent 使用公网网关，多个实例同时开放 SSH 时需启用独立端口池。</p>`,
     );
   if (act === "copy") {
     try {
@@ -500,7 +463,7 @@ document.addEventListener("click", async (e) => {
       );
       req.confirm = c.name;
     } else {
-      const [title, msg] = act === "remove" && n.agent
+      const [title, msg] = act === "remove" && !data.demo
         ? [n.pending ? "取消注册" : "移除节点", "节点凭证和未使用的令牌将失效。主机上的文件和服务会保留。"]
         : confirms[act];
       popup(title, `<b>${target}</b><p class="warning">${msg}</p>`, title, true);

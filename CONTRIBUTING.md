@@ -13,4 +13,4 @@ make smoke      # 使用临时 Docker 网络和模拟 GPU
 
 修改节点行为时同步检查 `node/runtime/`、`node/agent/`、`cloud/agents.py` 的参数和返回值。新增运行时文件时同步检查 `.dockerignore`、`cloud/Dockerfile`、`scripts/` 中的发布清单以及 `tests/check_packages.py`。Go 源码使用 `gofmt` 格式化。
 
-提交前运行 `git diff --cached --check` 并检查暂存内容。使用示例域名和模拟数据，遵守[安全说明](SECURITY.md)。提交合并请求时说明影响的部署端、验证方法、是否需要升级节点和回滚步骤。
+提交前运行 `git diff --cached --check` 并检查暂存内容。使用示例域名和模拟数据。提交合并请求时说明影响的部署端和验证方法。

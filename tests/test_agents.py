@@ -13,7 +13,7 @@ from cloud.gateway import Gateway, read_routes
 
 GPU = dict(id='GPU-'+'f'*36, name='NVIDIA Test', util=11, temp=35, used=24, total=16384, power=55)
 CID = 'd'*64
-CONTAINER = dict(id=CID, gpu=GPU['id'], name='training', internal=True, state='running', port=22000, image='autogpu-ssh:1')
+CONTAINER = dict(id=CID, gpu=GPU['id'], name='training', state='running', image='autogpu-ssh:1')
 EMPTY = dict(gpus=[GPU], containers=[])
 RUN = dict(gpus=[GPU], containers=[CONTAINER])
 STOP = dict(gpus=[GPU], containers=[dict(CONTAINER,state='exited')])
@@ -24,7 +24,7 @@ class AgentTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.routes = Path(folder.name)/'routes.json'
-        self.app = Control(':memory:', 'key', 'example.test', '10.1.1.1', self.routes)
+        self.app = Control(Path(folder.name)/'live.db', gateway_host='example.test', routes=self.routes)
         self.addCleanup(self.app.db.close)
         self.agent = self.app.agents
         self.issue = lambda name: self.app.command(dict(action='invite', name=name, team='testing'))
@@ -56,7 +56,7 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(PermissionError): self.register()
 
     def test_bad_snapshot(self):
-        for data in [dict(RUN, containers=[dict(CONTAINER,internal=False)]),
+        for data in [dict(RUN, containers=[dict(CONTAINER,image='other')]),
                      dict(RUN, containers=[dict(CONTAINER,id='abc')]),
                      dict(RUN,gpus=[dict(GPU,power='bad')])]:
             with self.assertRaises(ValueError): self.register(data)
@@ -70,7 +70,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(set(routes), {44607,44608})
         self.assertNotEqual(routes[44607],routes[44608])
         self.assertEqual(routes[44607],digest(digest('ssh:'+self.secret))+':'+CID)
-        with patch('cloud.control.ssh',side_effect=AssertionError):self.app.refresh()
+        self.app.refresh()
         self.app.db.execute('UPDATE nodes SET updated=updated-? WHERE id=1',(TTL+1,))
         self.app.sync_routes()
         self.assertEqual(set(read_routes(self.routes)), {44608})
@@ -104,11 +104,55 @@ class AgentTest(unittest.TestCase):
         create = dict(action='create',node=1,gpu=GPU['id'],name='training',public=False)
         with self.assertRaises(ValueError): self.app.command(dict(create,port=22001))
         with patch.object(self.agent,'request',return_value=RUN.copy()) as call:
-            self.app.command(dict(create,deferred=True))
-            self.assertTrue(call.call_args.args[1]['internal'])
+            self.app.command(create)
+            call.assert_called_once_with(1, dict(action='create',gpu=GPU['id'],name='training'))
         self.assertFalse(read_routes(self.routes))
         self.app.command(dict(action='publish',node=1,id=CID))
         self.assertTrue(read_routes(self.routes))
+
+    def test_only_agent_enrollment(self):
+        for req in [dict(action='add', name='direct'), dict(action='invite',name='direct',host='example.test')]:
+            with self.assertRaises(ValueError):
+                self.app.command(req)
+        self.register(RUN)
+        state = self.app.view()
+        self.assertEqual(state['gateway'], 'example.test')
+        self.assertFalse({'host','user','port','credential','channel','invitation'} & state['nodes'][0].keys())
+        self.assertFalse({'host','port','internal'} & state['nodes'][0]['containers'][0].keys())
+        self.assertFalse(read_routes(self.routes))
+
+    @patch.dict('os.environ', AUTOGPU_SSH_MODE='shared')
+    def test_shared_port_reservation(self):
+        self.register(RUN)
+        self.app.command(dict(action='publish',node=1,id=CID))
+        self.assertEqual(set(read_routes(self.routes)),{443})
+        with self.assertRaisesRegex(ValueError,'已用完'):
+            self.app.next_port()
+        with self.assertRaisesRegex(ValueError,'已开启'):
+            self.app.command(dict(action='publish',node=1,id=CID))
+        self.app.command(dict(action='unpublish',node=1,id=CID))
+        self.assertFalse(read_routes(self.routes))
+        self.assertEqual(self.app.next_port(),443)
+
+    def test_stop_restart_and_port_cleanup(self):
+        self.register(RUN)
+        req = dict(node=1,id=CID)
+        self.app.command(dict(req,action='publish'))
+        live = read_routes(self.routes)
+        with patch.object(self.agent, 'request', side_effect=[STOP.copy(), RUN.copy()]):
+            self.app.command(dict(req,action='stop'))
+            self.assertFalse(read_routes(self.routes))
+            self.assertEqual(self.app.next_port(),44608)
+            self.app.command(dict(req,action='start'))
+            self.assertEqual(read_routes(self.routes),live)
+        reopened = Control(self.routes.parent/'live.db', gateway_host='example.test', routes=self.routes)
+        self.addCleanup(reopened.db.close)
+        reopened.sync_routes()
+        self.assertEqual(read_routes(self.routes),live)
+        reopened.agents.save(1, EMPTY)
+        reopened.refresh()
+        self.assertFalse(read_routes(self.routes))
+        self.assertEqual(reopened.next_port(),44607)
 
     def test_failed_stop_never_deletes(self):
         self.register(RUN)

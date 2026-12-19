@@ -1,4 +1,4 @@
-"""Docker and GPU operations for the node agent and SSH transports. Uses only Python's standard library on the GPU host."""
+"""Docker and GPU operations for the node agent. Uses only Python's standard library on the GPU host."""
 import csv
 import fcntl
 import json
@@ -32,9 +32,7 @@ def snapshot():
         for c in json.loads(run('docker', 'inspect', '--type', 'container', *ids)):
             labels = c['Config']['Labels']
             containers.append(dict(id=c['Id'], name=c['Name'].lstrip('/'), gpu=labels[LABEL+'gpu'],
-                                   image=c['Config']['Image'], port=int(labels[LABEL+'port']),
-                                   state=c['State']['Status'], host=labels[LABEL+'host'],
-                                   internal=labels.get(LABEL+'internal') == '1'))
+                                   image=c['Config']['Image'], state=c['State']['Status']))
     return dict(gpus=gpus, containers=containers)
 
 
@@ -44,8 +42,8 @@ def check_create(data, request):
     for c in data['containers']:
         if c['gpu'] == request['gpu']:
             raise ValueError('该 GPU 已分配，停止的容器也保留显卡')
-        if c['port'] == request['port'] or c['name'] == request['name']:
-            raise ValueError('容器名称或 SSH 端口已占用')
+        if c['name'] == request['name']:
+            raise ValueError('容器名称已占用')
 
 
 def check_action(data, request):
@@ -66,15 +64,8 @@ def apply(request):
         return data
     if action == 'create':
         check_create(data, request)
-        labels = []
-        for key in ('gpu', 'port', 'host'):
-            labels += ['--label', LABEL + key + '=' + str(request[key])]
-        if request.get('internal'):
-            labels += ['--label', LABEL+'internal=1']
-        else:
-            labels += ['--publish', f"{request['host']}:{request['port']}:22"]
         cid = run('docker', 'run', '--detach', '--pull=never', '--name', request['name'],
-            '--label', LABEL+'managed=1', *labels, '--gpus', 'device='+request['gpu'],
+            '--label', LABEL+'managed=1', '--label', LABEL+'gpu='+request['gpu'], '--gpus', 'device='+request['gpu'],
             '--cpus=4', '--memory=16g', '--pids-limit=1024', '--shm-size=2g',
             '--security-opt=no-new-privileges', IMAGE)
     else:
