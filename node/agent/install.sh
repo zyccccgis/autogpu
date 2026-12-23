@@ -7,8 +7,9 @@ state=/var/lib/autogpu-agent
 app=/opt/autogpu-agent
 user=autogpu-agent
 [[ ! -e $state/config.json ]] || { echo '已接入过 AutoGPU，请勿重复安装'; exit 1; }
-for tool in /usr/bin/docker /usr/bin/nvidia-smi /usr/bin/python3 systemctl runuser; do command -v "$tool" >/dev/null || { echo "缺少 $tool"; exit 1; }; done
+for tool in /usr/bin/docker /usr/bin/nvidia-smi /usr/bin/python3 systemctl runuser mkfs.ext4 resize2fs losetup mount umount findmnt; do command -v "$tool" >/dev/null || { echo "缺少 $tool"; exit 1; }; done
 getent group docker >/dev/null
+losetup -f >/dev/null
 nvidia-smi -L
 docker info >/dev/null
 if docker ps -aq --filter label=io.autogpu.managed=1 | grep -q .; then echo '已有受管实例，拒绝重复接入'; exit 1; fi
@@ -26,9 +27,12 @@ else
 fi
 install -d -m700 -o "$user" -g "$user" "$state"
 install -m755 autogpu-agent "$app/"
-install -m644 LICENSE node.py bridge.py remote.py "$app/"
-install -m644 autogpu-agent.service /etc/systemd/system/
+install -m644 LICENSE node.py bridge.py remote.py storage.py "$app/"
+install -m644 autogpu-agent.service autogpu-storage.service /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now autogpu-storage.service
+for i in {1..50}; do [[ -S /run/autogpu-storage/control.sock ]] && break; sleep 0.1; done
+[[ -S /run/autogpu-storage/control.sock ]] || { echo '数据盘服务未启动'; exit 1; }
 cd "$app"
 read -rs -p '请粘贴后台的一次性注册令牌，按回车继续：' token </dev/tty
 echo

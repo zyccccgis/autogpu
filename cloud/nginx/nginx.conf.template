@@ -29,7 +29,7 @@ server {
         set $agent_console console:8787;
         proxy_pass http://$agent_console;
         proxy_set_header Host $host;
-        client_max_body_size 256k;
+        client_max_body_size 512k;
         proxy_read_timeout 45s;
         access_log off;
     }

@@ -1,7 +1,7 @@
 [Unit]
 Description=AutoGPU node agent
-After=network-online.target docker.service
-Wants=network-online.target docker.service
+After=network-online.target docker.service autogpu-storage.service
+Wants=network-online.target docker.service autogpu-storage.service
 
 [Service]
 User=autogpu-agent

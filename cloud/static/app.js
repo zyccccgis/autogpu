@@ -13,21 +13,31 @@ const pages = {
   home: ["layout-dashboard", "资源概览"],
   nodes: ["server", "GPU 节点"],
   containers: ["box", "容器管理"],
+  disks: ["hard-drive", "数据盘管理"],
   logs: ["scroll-text", "操作日志"],
 };
 let data,
-  page = "home",
+  page,
+  requestId = 0,
   range = 3600,
   busy = false,
   toastTimer,
   expanded = new Set();
 const dialog = $("dialog");
+const mobile = matchMedia("(max-width: 980px)");
+const chartSize = new ResizeObserver(() => {
+  if (page === "home") drawChart();
+});
 const nodes = () => data.nodes;
 const online = () => nodes().filter((n) => !n.error);
 const containers = () =>
   nodes().flatMap((n) => n.containers.map((c) => ({ ...c, node: n })));
-const free = (n) =>
-  n.gpus.filter((g) => !n.containers.some((c) => c.gpu === g.id));
+const stopped = (c) => ["exited", "created"].includes(c.state);
+const owner = (n, gpu) =>
+  n.containers.find((c) => c.gpu === gpu && (!n.releaseOnStop || !stopped(c)));
+const free = (n) => n.gpus.filter((g) => !owner(n, g.id));
+const attached = (n, disk) => n.containers.find((c) => c.disk === disk);
+const diskName = (c) => c.node.disks?.find((d) => d.id === c.disk)?.name;
 const model = (g) => esc(g.name.replace(/^NVIDIA /, ""));
 const time = (ts, seconds = true) =>
   new Date(ts * 1000).toTimeString().slice(0, seconds ? 8 : 5);
@@ -49,6 +59,7 @@ const note = (msg) => {
   toastTimer = setTimeout(() => ($("#toast").className = ""), 3200);
 };
 async function load(command) {
+  const id = ++requestId;
   const response = await fetch(
     command ? "/api/action" : "/api/state",
     command
@@ -62,46 +73,82 @@ async function load(command) {
   const value = await response.json();
   if (!response.ok) throw Error(value.error);
   const { password, invitation, ...state } = value;
-  if (command || !busy) {
+  if (command || (!busy && id === requestId)) {
     data = state;
     render();
   }
   return invitation || password;
 }
+$("nav").innerHTML = "<small>工作空间</small>" + Object.entries(pages)
+  .map(([id, [i, title]]) =>
+    `${id === "logs" ? "<small>系统</small>" : ""}<a href="#${id}">${icon(i)}${title}</a>`)
+  .join("");
+
+// Only the read-only dashboard is refreshed. Keep controls, focus and scroll
+// positions in place, and leave the canvas and its tooltip to drawChart.
+function updateView(current, next) {
+  if (current.matches(".plot")) return;
+  if (current.childNodes.length !== next.childNodes.length) {
+    current.replaceChildren(...next.childNodes);
+    return;
+  }
+  for (const [index, fresh] of [...next.childNodes].entries()) {
+    const child = current.childNodes[index];
+    if (child.isEqualNode(fresh)) continue;
+    if (child.nodeType === Node.ELEMENT_NODE && child.cloneNode(false).isEqualNode(fresh.cloneNode(false))) {
+      updateView(child, fresh);
+    } else {
+      child.replaceWith(fresh);
+    }
+  }
+}
 function render() {
   if (!data) return;
   if (location.hash === "#ssh") history.replaceState(history.state, "", "#containers");
-  page = Object.hasOwn(pages, location.hash.slice(1))
-    ? location.hash.slice(1)
-    : "home";
+  const route = location.hash.slice(1);
+  const nextPage = Object.hasOwn(pages, route) ? route : "home";
+  const navigating = page !== nextPage;
+  page = nextPage;
   const label = pages[page][1];
-  $("#page").textContent = label;
-  $("nav").innerHTML =
-    "<small>工作空间</small>" +
-    Object.entries(pages)
-      .map(
-        ([id, [i, title]]) =>
-          `${id === "logs" ? "<small>系统</small>" : ""}<a class="${page === id ? "active" : ""}" href="#${id}">${icon(i)}${title}</a>`,
-      )
-      .join("");
+  if (navigating) {
+    $("#page").textContent = label;
+    for (const link of document.querySelectorAll("nav a")) {
+      link.classList.toggle("active", link.hash === "#" + page);
+    }
+  }
   const add = btn("add", "添加节点", "plus", page === "nodes" ? "primary" : "");
   const create = btn("create", "创建容器", "box", "primary");
   const actions = {
     home: add + create,
     nodes: add,
     containers: create,
+    disks: btn("createDisk", "新建数据盘", "plus", "primary"),
     logs: "",
   };
   const latest = Math.max(0, ...nodes().map((n) => n.updated));
-  $("main").innerHTML =
-    `<div class="heading"><div><h1>${label}</h1><div class="sub">${page === "home" ? `<i class="dot"></i>每 15 秒自动采集${latest ? "　·　最近更新 " + time(latest) : ""}` : { nodes: "展开节点查看每张 GPU 的运行指标", containers: "仅显示由 AutoGPU 管理的 Docker 容器", logs: "最近 100 条管理员操作记录" }[page]}</div></div><div class="actions">${actions[page]}</div></div>` +
+  const subtitle = {
+    home: latest ? `<i class="dot"></i>更新于 ${time(latest)}` : "",
+    containers: `可用 SSH 端口 ${data.sshPorts.free} / ${data.sshPorts.total}`,
+  }[page];
+  const html = `<div class="heading"><div><h1>${label}</h1>${subtitle ? `<div class="sub">${subtitle}</div>` : ""}</div><div class="actions">${actions[page]}</div></div>` +
     {
       home: overview,
       nodes: nodePanel,
       containers: containerPanel,
+      disks: diskPanel,
       logs: logs,
     }[page]();
-  if (page === "home") drawChart();
+  const main = $("main");
+  if (navigating) {
+    chartSize.disconnect();
+    main.innerHTML = html;
+    if (page === "home") chartSize.observe($("canvas"));
+  } else {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    updateView(main, template.content);
+  }
+  if (!navigating && page === "home") drawChart();
 }
 function overview() {
   const cards = online().flatMap((n) => n.gpus),
@@ -152,9 +199,12 @@ function drawChart() {
   const w = canvas.clientWidth,
     h = canvas.clientHeight,
     dpr = devicePixelRatio;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  ctx.scale(dpr, dpr);
+  if (canvas.width !== Math.round(w * dpr)) canvas.width = Math.round(w * dpr);
+  if (canvas.height !== Math.round(h * dpr)) canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  tip.style.display = "none";
+  canvas.onmousemove = null;
   const end = data.history.at(-1)?.[0] || Date.now() / 1000,
     start = end - range,
     width = w - 54,
@@ -247,28 +297,115 @@ function nodePanel() {
         .map((m) => `${m} × ${n.gpus.filter((g) => model(g) === m).length}`)
         .join("<br>");
       return (
-        `<tr><td><button class="host" data-act="toggle" data-node="${n.id}">${icon(open ? "chevron-down" : "chevron-right")}<span>${esc(n.name)}<small>${esc(["Agent", n.team].filter(Boolean).join(" · "))}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
-        (open
-          ? `<tr><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(n.containers.find((c) => c.gpu === g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${!n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
-          : "")
+        `<tr><td><button class="host" aria-expanded="${open}" data-act="toggle" data-node="${n.id}">${icon("chevron-right")}<span>${esc(n.name)}<small>${esc(["Agent", n.team].filter(Boolean).join(" · "))}</small></span></button></td><td>${badge(n.pending || n.revoked ? n.error : n.error ? "离线" : "在线", !n.error)}</td><td>${models}</td><td>${n.error ? "—" : meter(util)}</td><td>${n.error ? "—" : meter(mem, "green")}</td><td>${n.containers.length}</td><td>${btn("toggle", open ? "收起" : "详情", "", "link", `data-node="${n.id}"`)}</td></tr>` +
+        `<tr ${open ? "" : "hidden"}><td colspan="7" class="detail">${n.error ? `<div class="error">${esc(n.error)}</div>` : n.gpus.map((g, index) => `<div class="gpu"><b>GPU ${index} · ${model(g)}</b><span>${g.util}% 负载</span><span>${(g.used / 1024).toFixed(1)} / ${g.total / 1024} GB</span><span>${g.temp} °C</span><span>${g.power ?? "—"} W</span>${esc(owner(n, g.id)?.name || "未分配")}</div>`).join("")}<div class="actions">${n.updated ? `<span class="sub">最近上报 ${time(n.updated)}</span>` : ""}${!n.pending && !n.revoked ? btn("revoke", "吊销凭证", "key-round", "danger", `data-node="${n.id}"`) : ""}${btn("remove", n.pending ? "取消注册" : "移除节点", "trash-2", "danger", `data-node="${n.id}"`)}${!n.error && free(n).length ? btn("create", "创建容器", "plus", "", `data-node="${n.id}"`) : ""}</div></td></tr>`
       );
     })
     .join("");
-  return `<section class="card"><div class="bar"><h2>节点列表 <em>${nodes().length}</em></h2>${page === "home" ? '<a href="#nodes">查看全部 ' + icon("arrow-right") + "</a>" : ""}</div>${rows ? table(["节点名称", "状态", "GPU 配置", "GPU 利用率", "显存占用", "容器数", "操作"], rows) : empty("暂无节点，请先添加 Linux 主机")}</section>`;
+  return `<section class="card"><div class="bar"><h2>节点列表 <em>${nodes().length}</em></h2>${page === "home" ? '<a href="#nodes">查看全部 ' + icon("arrow-right") + "</a>" : ""}</div>${rows ? table(["节点名称", "状态", "GPU 配置", "GPU 利用率", "显存占用", "容器数", "操作"], rows) : empty("暂无节点")}</section>`;
 }
 function containerPanel() {
   const rows = containers()
     .map((c) => {
       const attr = `data-node="${c.node.id}" data-id="${esc(c.id)}"`,
         run = c.state === "running";
-      const gpu = c.node.gpus.findIndex((g) => g.id === c.gpu);
-      const action = (id, t) =>
-        btn(id, t, "", id === "rm" ? "link danger" : "link", attr);
-      const address = c.publicPort ? `${esc(data.gateway)}:${esc(c.publicPort)}<small>公网${!run || c.node.error ? " · 暂停" : ""}</small>` : "公网已关闭";
-      return `<tr><td><b>${esc(c.name)}</b><small>${esc(c.image)}</small></td><td>${esc(c.node.name)}</td><td>GPU ${gpu}</td><td>${badge(c.node.error ? "未知" : run ? "运行中" : c.state === "exited" ? "已停止" : c.state, run && !c.node.error)}</td><td>${address}</td><td><div class="actions">${c.node.error ? "—" : run ? action("ssh", "SSH") + action("restart", "重启") + action("stop", "停止") + action("rm", "删除") : action("start", "启动") + action("rm", "删除")}</div></td></tr>`;
+      const n = c.node, gpu = n.gpus.findIndex((g) => g.id === c.gpu);
+      const holder = owner(n, c.gpu);
+      const released = stopped(c) && n.releaseOnStop;
+      const blocked = gpu < 0 || (holder && holder.id !== c.id);
+      const card = gpu < 0 ? "原显卡离线" : `GPU ${gpu}`;
+      const allocation = released
+        ? `未分配<small>${card}${holder ? ` · ${esc(holder.name)} 使用中` : gpu >= 0 ? " · 可用" : ""}</small>`
+        : card;
+      const action = (id, t, disabled = false) =>
+        btn(id, t, "", id === "rm" ? "link danger" : "link", attr + (disabled ? " disabled" : ""));
+      const address = c.publicPort ? `${esc(data.gateway)}:${c.publicPort}<small>${run && !n.error ? "公网" : "端口保留"}</small>` : "公网已关闭";
+      const status = n.error ? "未知" : run ? "运行中" : stopped(c) ? "已关机" : c.state;
+      let controls = action("ssh", "SSH");
+      if (run) controls += action("restart", "重启") + action("stop", "关机");
+      if (stopped(c)) controls += action("start", "开机", blocked);
+      if (run || stopped(c) || c.state === "dead") controls += action("rm", "删除");
+      return `<tr><td><b>${esc(c.name)}</b><small>${esc(n.name)}</small></td>
+        <td>${badge(status, run && !n.error)}</td><td>${n.error ? "—" : allocation}</td>
+        <td>${esc(diskName(c) || "—")}</td><td>${address}</td>
+        <td><div class="actions">${n.error ? "—" : controls}</div></td></tr>`;
     })
     .join("");
-  return `<section class="card">${rows ? table(["容器", "节点", "显卡", "状态", "SSH 地址", "操作"], rows) : empty("暂无受管容器")}</section>`;
+  return `<section class="card">${rows ? table(["容器 / 节点", "状态", "显卡", "数据盘", "SSH 地址", "操作"], rows) : empty("暂无容器")}</section>`;
+}
+const maxDiskGiB = 16384;
+const diskSize = (disk) => disk.capacityGiB ? `${disk.capacityGiB} GiB` : "未限额";
+function usage(disk) {
+  if (!disk.totalBytes) return "—";
+  const used = disk.usedBytes / 2 ** 30;
+  const text = used > 0 && used < 0.01 ? "< 0.01" : +used.toFixed(2);
+  const percent = Math.round(100 * disk.usedBytes / disk.totalBytes);
+  return `<div title="文件系统总容量 ${(disk.totalBytes / 2 ** 30).toFixed(2)} GiB">${esc(text)} GiB
+    ${meter(percent, percent > 90 ? "full" : "")}</div>`;
+}
+function diskPanel() {
+  const rows = nodes().flatMap((n) => (n.disks || []).map((d) => {
+    const c = attached(n, d.id);
+    const attr = `data-node="${n.id}" data-disk="${d.id}"`;
+    const status = n.error ? "节点离线" : c ? "已绑定" : "可挂载";
+    let controls = "";
+    if (!n.error) {
+      if (d.capacityGiB) controls += btn("resizeDisk", d.pendingGiB ? "重试扩容" : "扩容", "", "link", attr);
+      if (!c && free(n).length) controls += btn("create", "创建容器", "", "link", attr);
+      if (!c) controls += btn("deleteDisk", "删除", "", "link danger", attr);
+    }
+    return `<tr><td><b>${esc(d.name)}</b><small>${esc(n.name)}</small></td>
+      <td>${badge(status, !n.error && !c)}</td>
+      <td>${diskSize(d)}</td><td>${n.error ? "—" : usage(d)}</td>
+      <td>${c ? esc(c.name) : "—"}</td>
+      <td><div class="actions">${controls || "—"}</div></td></tr>`;
+  })).join("");
+  return `<section class="card">${rows ? table(["数据盘 / 节点", "状态", "容量", "已用", "绑定容器", "操作"], rows) : empty("暂无数据盘")}</section>`;
+}
+const capacityField = (label = "容量") =>
+  `<label>${label} (GiB)<input name="capacityGiB" type="number" min="1" step="1" required></label>`;
+function setCapacity(input, node, current = 0) {
+  const max = Math.min(maxDiskGiB, current + node.availableGiB);
+  input.min = current + 1;
+  input.max = max;
+  input.value = Math.min(max, current ? current * 2 : 50);
+}
+function diskForm() {
+  const candidates = online().filter((n) => n.disks && n.availableGiB > 0);
+  if (!candidates.length) return popup("新建数据盘", "<p>暂无可分配空间，请检查节点存储服务。</p>");
+  popup("新建数据盘", `
+    <label>所属节点<select name="node">${candidates.map((n) => `<option value="${n.id}">${esc(n.name)} · 可分配 ${n.availableGiB} GiB</option>`).join("")}</select></label>
+    <label>数据盘名称<input name="name" required maxlength="48" placeholder="training-data"></label>
+    ${capacityField()}`, "新建数据盘");
+  const form = $("dialog form"), f = form.elements;
+  f.node.onchange = () => setCapacity(f.capacityGiB, candidates[f.node.selectedIndex]);
+  f.node.onchange();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    execute({ action: "createDisk", node: f.node.value, name: f.name.value, capacityGiB: f.capacityGiB.valueAsNumber });
+  };
+}
+function resizeForm(node, disk) {
+  if (disk.pendingGiB) {
+    popup("重试扩容", `<b>${esc(disk.name)} · ${diskSize(disk)} → ${disk.pendingGiB} GiB</b>`, "重试扩容");
+    $("dialog form").onsubmit = (e) => {
+      e.preventDefault();
+      execute({ action: "resizeDisk", node: node.id, disk: disk.id, capacityGiB: disk.pendingGiB });
+    };
+    return;
+  }
+  if (!node.availableGiB || disk.capacityGiB >= maxDiskGiB)
+    return popup("数据盘扩容", "<p>暂无可扩容空间</p>");
+  popup("数据盘扩容", `
+    <b>${esc(node.name)} / ${esc(disk.name)}</b>
+    <div class="sub">当前 ${diskSize(disk)} · 最多可扩至 ${Math.min(maxDiskGiB, disk.capacityGiB + node.availableGiB)} GiB</div>
+    ${capacityField("新容量")}`, "确认扩容");
+  const form = $("dialog form"), input = form.elements.capacityGiB;
+  setCapacity(input, node, disk.capacityGiB);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    execute({ action: "resizeDisk", node: node.id, disk: disk.id, capacityGiB: input.valueAsNumber });
+  };
 }
 function logs() {
   return `<section class="card">${data.events.length ? table(["时间", "操作", "对象", "结果"], data.events.map((e) => `<tr><td>${new Date(e.ts * 1000).toLocaleString("zh-CN")}</td><td>${esc(e.action)}</td><td>${esc(e.subject)}</td><td>${esc(e.result)}</td></tr>`).join("")) : empty("暂无操作记录")}</section>`;
@@ -283,10 +420,8 @@ function closeDialog() {
 }
 function addForm() {
   popup("添加 GPU 节点", `
-    <p>在 GPU 主机上安装 Agent，节点会主动连接管理端。</p>
     <label>节点名称<input name="name" required maxlength="40" placeholder="gpu-node-02"></label>
-    <label>分组（可选）<input name="team" maxlength="40" placeholder="例如 杭州实验室"></label>
-    <div class="sub">Linux x86_64 · systemd · NVIDIA 驱动 · Docker 与 NVIDIA Container Toolkit · Python 3</div>`, "生成安装命令");
+    <label>分组（可选）<input name="team" maxlength="40" placeholder="杭州实验室"></label>`, "生成安装命令");
   $("dialog form").onsubmit = (e) => {
     e.preventDefault();
     execute({ action: "invite", ...Object.fromEntries(new FormData(e.target)) });
@@ -296,10 +431,10 @@ function installation(req, invite) {
   const command = `(set -eu; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; curl -fsS '${location.origin}/agent/linux-amd64.tar.gz' -o node.tgz; echo '${invite.sha256}  node.tgz' | sha256sum -c -; tar -xzf node.tgz; sudo bash ./install.sh '${location.origin}')`;
   const copy = (id, text) => `<div class="copy"><code id="${id}">${esc(text)}</code>${btn("copy", "复制", "copy", "", `data-value="${id}"`)}</div>`;
   popup("接入 " + esc(req.name), `
-    <label>1. 在新主机执行安装命令</label>${copy("install", command)}
-    <label>2. 出现提示后粘贴一次性注册令牌</label>${copy("token", invite.token)}
-    <p class="warning">令牌仅显示一次，${time(invite.expires)} 失效。安装会创建有 Docker 权限的专用账号，并启用开机自启动。</p>
-    <div id="joining" class="sub">等待节点上报显卡信息…</div>`);
+    <label>1. 在 GPU 主机执行</label>${copy("install", command)}
+    <label>2. 按提示输入注册令牌</label>${copy("token", invite.token)}
+    <p class="warning">令牌仅显示一次，${time(invite.expires)} 失效。</p>
+    <div id="joining" class="sub">等待节点上线…</div>`);
   const status = $("#joining");
   async function check() {
     if (!status.isConnected) return;
@@ -317,32 +452,57 @@ function installation(req, invite) {
   }
   setTimeout(check, 4000);
 }
-function createForm(node) {
+function createForm(node, selectedDisk) {
   const candidates = online().filter((n) => free(n).length);
   if (!candidates.length) {
     popup(
       "创建容器",
-      `<p>没有可分配的 GPU。可以添加节点，或删除不再使用的已停止容器。</p>${btn("add", "添加节点", "plus", "primary")}`,
+      `<p>暂无空闲 GPU</p>${btn("add", "添加节点", "plus", "primary")}`,
     );
     return;
   }
   popup(
     "创建容器",
-    `<label>容器名称<input name="name" placeholder="例如 torch-dev" required maxlength="48"></label>
+    `<label>容器名称<input name="name" placeholder="torch-dev" required maxlength="48"></label>
     <label>GPU 节点<select name="node">${candidates.map((n) => `<option value="${n.id}" ${node === n ? "selected" : ""}>${esc(n.name)} · ${free(n).length} 张可用</option>`).join("")}</select></label>
-    <label>分配显卡<select name="gpu" required></select></label>
-    <label>SSH 访问方式<select name="access"><option value="public">公网网关 · 自动分配端口</option><option value="deferred">暂不开启 SSH</option></select></label>
-    <p>CUDA 12.4 · 4 核 CPU · 16 GB 内存<br>创建后生成随机密码。开启 SSH 后可复制登录命令。</p>`,
+    <label>显卡<select name="gpu" required></select></label>
+    <div class="disk-fields">
+      <label>数据盘 · /workspace<select name="disk"></select></label>
+      <label>数据盘名称<input name="newDisk" maxlength="48" placeholder="默认同容器名"></label>
+    </div>
+    <div class="disk-fields">
+      <label>公网 SSH<select name="access"><option value="public" ${data.sshPorts.free ? "" : "disabled"}>${data.sshPorts.free ? "自动分配端口" : "公网端口已用完"}</option><option value="deferred">暂不开启</option></select></label>
+      ${capacityField()}
+    </div>
+    <div class="sub">CUDA 12.4 · 4 核 CPU · 16 GB 内存</div>`,
     "创建容器",
   );
   const form = $("dialog form"),
     f = form.elements;
   function selectNode() {
     const n = candidates.find((n) => n.id === Number(f.node.value));
+    const disks = (n.disks || []).filter((d) => !attached(n, d.id));
+    const canCreate = n.availableGiB > 0;
+    f.disk.innerHTML = (canCreate ? `<option value="new">新建数据盘</option>` : "") +
+      `<option value="">不挂载</option>` +
+      disks.map((d) => `<option value="${d.id}">${esc(d.name)} · ${diskSize(d)}</option>`).join("");
+    if (canCreate) {
+      setCapacity(f.capacityGiB, n);
+      f.capacityGiB.title = `可分配 ${n.availableGiB} GiB`;
+    }
+    if (selectedDisk && node === n) f.disk.value = selectedDisk;
+    f.disk.onchange = () => {
+      const creating = f.disk.value === "new";
+      for (const field of [f.newDisk, f.capacityGiB]) {
+        field.disabled = !creating;
+        field.closest("label").hidden = !creating;
+      }
+    };
+    f.disk.onchange();
     f.gpu.innerHTML = free(n)
       .map(
         (g) =>
-          `<option value="${esc(g.id)}">GPU ${n.gpus.indexOf(g)} · ${model(g)} · ${g.total / 1024} GB</option>`,
+          `<option value="${esc(g.id)}">GPU ${n.gpus.indexOf(g)} · ${model(g)} · ${+(g.total / 1024).toFixed(1)} GB</option>`,
       )
       .join("");
   }
@@ -350,7 +510,11 @@ function createForm(node) {
   f.node.onchange = selectNode;
   form.onsubmit = (e) => {
     e.preventDefault();
-    const { access, ...values } = Object.fromEntries(new FormData(form));
+    const { access, disk, newDisk, capacityGiB, ...values } = Object.fromEntries(new FormData(form));
+    if (disk === "new") {
+      values.newDisk = newDisk || values.name;
+      values.capacityGiB = Number(capacityGiB);
+    } else if (disk) values.disk = disk;
     execute({ action: "create", ...values, public: access === "public" });
   };
 }
@@ -365,27 +529,32 @@ function connection(c, password) {
   popup(
     "SSH 登录信息",
     `<b>${esc(c.name)} · ${esc(c.node.name)}</b>
-    ${cmd ? row("公网 SSH 命令", "cmd", cmd) : "<p>当前未开放 SSH。可稍后在此开启公网连接。</p>"}${password ? row("登录密码", "password", password) + `<p>密码仅在此处展示一次，关闭前请保存。请通过安全渠道单独发送给用户。</p>` : `<p>密码仅在创建或重置时展示。重置不会断开现有 SSH 会话。</p>${btn("reset", "重置密码", "key-round", "", `data-node="${c.node.id}" data-id="${esc(c.id)}"`)}`}
-    <div class="sub">${c.publicPort ? "通过公网网关连接实例，登录账号为 gpu。" : ""}</div>${toggle}`,
+    ${cmd ? row("SSH 命令", "cmd", cmd) : "<span>公网 SSH 已关闭</span>"}
+    ${password
+      ? row("登录密码", "password", password) + "<p>密码仅显示一次，请保存。</p>"
+      : c.state !== "running" ? (cmd ? "<span>开机后可连接</span>" : "")
+      : btn("reset", "重置密码", "key-round", "", attr)}
+    ${toggle}`,
   );
 }
 const confirms = {
-  publish: ["开启公网 SSH", "将通过公网网关开放此实例的 SSH 服务，现有密码继续有效。"],
-  unpublish: ["关闭公网 SSH", "公网 SSH 会话将断开，公网端口将被释放。"],
-  revoke: ["吊销节点凭证", "该节点将断开管理连接并释放所有公网端口，主机上的容器会继续运行。恢复接入需重新注册。"],
-  remove: ["移除节点", "节点凭证和未使用的令牌将失效。主机上的文件和服务会保留。"],
-  stop: ["停止容器", "正在运行的任务会中断，显卡仍会为此容器保留。"],
+  publish: ["开启公网 SSH", "开放公网访问，密码不变。"],
+  unpublish: ["关闭公网 SSH", "断开 SSH 并释放端口。"],
+  revoke: ["吊销节点凭证", "释放全部公网端口，容器继续运行。恢复接入需重新注册。"],
+  remove: ["移除节点", "凭证和令牌失效，主机文件及服务保留。"],
+  stop: ["关机", "中断训练和 SSH，释放显卡。保留环境、数据和端口。"],
   restart: ["重启容器", "进行中的训练和 SSH 连接将中断。"],
-  reset: ["重置密码", "旧密码将失效，已登录的会话不受影响。新密码只显示一次。"],
+  reset: ["重置密码", "旧密码失效，已有连接不受影响。"],
 };
 async function execute(req) {
   if (busy) return;
   busy = true;
   document.body.classList.add("busy");
-  if ($("#problem")) $("#problem").textContent = "正在执行，请稍候…";
+  const submit = $("dialog [type=submit]");
+  if ($("#problem")) $("#problem").textContent = "";
+  const pending = setTimeout(() => submit?.setAttribute("aria-busy", "true"), 250);
   try {
     const secret = await load(req);
-    closeDialog();
     if (req.action === "invite" && secret) return installation(req, secret);
     if (secret || req.action === "publish" || req.action === "unpublish") {
       const c = containers().find(
@@ -395,11 +564,16 @@ async function execute(req) {
       );
       if (!c) throw Error("容器状态发生变化，请刷新后查看");
       connection(c, secret);
-    } else note(req.action === "refresh" ? "数据已刷新" : "操作成功");
+    } else {
+      if (dialog.open) closeDialog();
+      note(req.action === "refresh" ? "数据已刷新" : "操作成功");
+    }
   } catch (err) {
     if ($("#problem")) $("#problem").textContent = err.message;
     else note(err.message);
   } finally {
+    clearTimeout(pending);
+    submit?.removeAttribute("aria-busy");
     busy = false;
     document.body.classList.remove("busy");
   }
@@ -414,26 +588,43 @@ document.addEventListener("click", async (e) => {
     n = data?.nodes.find((n) => n.id === Number(node));
   const c = id && containers().find((c) => c.id === id && c.node === n);
   if (act === "menu") {
-    document.body.classList.toggle("menu");
-    if ($("canvas")) drawChart();
+    document.body.classList.toggle(mobile.matches ? "menu" : "collapsed");
   }
   if (act === "refresh") execute({ action: "refresh" });
   if (act === "close") closeDialog();
   if (act === "add") addForm();
-  if (act === "create" || act === "allocate") createForm(n);
+  if (act === "create" || act === "allocate") createForm(n, el.dataset.disk);
+  if (act === "createDisk") diskForm();
+  if (act === "resizeDisk") resizeForm(n, n.disks.find((d) => d.id === el.dataset.disk));
+  if (act === "deleteDisk") {
+    const disk = n.disks.find((d) => d.id === el.dataset.disk);
+    popup("删除数据盘", `<b>${esc(n.name)} / ${esc(disk.name)}</b>
+      <p class="warning">盘内所有文件将永久删除。</p>`, "永久删除数据盘", true);
+    $("dialog form").onsubmit = (event) => {
+      event.preventDefault();
+      execute({ action: act, node, disk: disk.id, confirm: disk.name });
+    };
+  }
   if (act === "range") {
+    if (range === Number(value)) return;
     range = Number(value);
-    render();
+    $(".segments .selected").classList.remove("selected");
+    el.classList.add("selected");
+    drawChart();
   }
   if (act === "toggle") {
-    if (expanded.has(n.id)) expanded.delete(n.id);
-    else expanded.add(n.id);
-    render();
+    const row = el.closest("tr");
+    const open = !expanded.has(n.id);
+    if (open) expanded.add(n.id);
+    else expanded.delete(n.id);
+    row.nextElementSibling.hidden = !open;
+    row.querySelector(".link").textContent = open ? "收起" : "详情";
+    row.querySelector(".host").setAttribute("aria-expanded", String(open));
   }
   if (act === "help")
     popup(
       "接入指南",
-      `<p>在 GPU 节点页点击添加节点，填写名称并生成安装命令。请在新主机运行命令，按照终端提示输入一次性令牌。</p><p>节点上线后即可创建容器。Agent 使用公网网关，多个实例同时开放 SSH 时需启用独立端口池。</p>`,
+      `<p>在「GPU 节点」添加节点，复制安装命令到 GPU 主机执行，按提示输入注册令牌。</p><p>Linux x86_64 · systemd · NVIDIA 驱动 · Docker · NVIDIA Container Toolkit · Python 3</p>`,
     );
   if (act === "copy") {
     try {
@@ -453,13 +644,16 @@ document.addEventListener("click", async (e) => {
       const verb = c.state === "running" ? "停止并删除" : "删除";
       popup(
         "删除容器",
-        `<div style="overflow-wrap:anywhere">将${verb} <b>${target}</b>，文件无法恢复。</div>`,
+        `<div style="overflow-wrap:anywhere">${verb} <b>${target}</b>？</div>
+        <p class="warning">${c.disk ? `保留数据盘 ${esc(diskName(c))}，其余文件将永久删除。` : "容器内所有文件将永久删除。"}</p>`,
         "确认删除",
         true,
       );
       req.confirm = c.name;
     } else {
-      const [title, msg] = confirms[act];
+      const [title, msg] = act === "stop" && !n.releaseOnStop
+        ? ["关机", "旧版节点关机后仍占用显卡。训练和 SSH 会话将中断。"]
+        : confirms[act];
       const label = act === "remove" && n.pending ? "取消注册" : title;
       popup(label, `<b>${target}</b><p class="warning">${msg}</p>`, label, true);
     }
@@ -477,9 +671,7 @@ window.addEventListener("hashchange", () => {
   if (dialog.open && !busy) closeDialog();
   render();
 });
-window.addEventListener("resize", () => {
-  if ($("canvas")) drawChart();
-});
+mobile.addEventListener("change", () => document.body.classList.remove("menu"));
 function sync() {
   if (!busy && !dialog.open)
     load().catch((err) => {

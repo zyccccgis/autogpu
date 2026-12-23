@@ -11,7 +11,7 @@ make package
 scp dist/cloud.tar.gz ops@gpu.example.org:~/cloud.tar.gz
 ```
 
-在云服务器上解包。配置域名的 DNS 解析和安全组，允许可信来源访问 TCP 443，包括 GPU 节点的出口地址。请勿公开 8787、8789、4443 或 Docker API。共享端口需要直接的 TCP 连接，只代理 HTTP 的服务无法转发 SSH。
+在云服务器上解包。配置域名的 DNS 解析和安全组，允许可信来源访问 TCP 443，包括 GPU 节点的出口地址。请勿公开 8787、8789、4443 或 Docker API。示例配置还要求为可信 SSH 客户端放行 TCP 44607–44616。SSH 需要直接的 TCP 连接，只代理 HTTP 的服务无法转发 SSH。
 
 ```sh
 sudo install -d -m 755 /opt/autogpu
@@ -65,7 +65,11 @@ sudo docker compose ps
 
 ## 多个实例同时开放 SSH
 
-在 `.env` 中设置 `COMPOSE_FILE=compose.yaml:compose.pool.yaml`，为可信客户端放行 TCP 44607–44616，然后执行 `sudo docker compose up -d --wait`。端口池最多同时为 10 个实例分配公网 SSH 端口。
+示例 `.env` 默认设置 `COMPOSE_FILE=compose.yaml:compose.pool.yaml`。确认云服务安全组和主机防火墙允许可信客户端访问 TCP 44607–44616。端口池在整个控制台内共享，可为 10 个实例各保留一个端口。开关机不会改变端口，关机时网关停止转发。
+
+「容器管理」显示剩余端口数。端口用完时可以暂不开启 SSH，或在闲置实例的「SSH」中关闭公网访问来回收端口。再次开启时可能分配不同端口。
+
+只需一个 SSH 入口时，可在全新部署前注释掉 `COMPOSE_FILE` 行，使用共享 TCP 443 模式。已配置的端口不会自动迁移，切换模式前应先关闭受影响实例的公网访问，重新执行 `sudo docker compose up -d --wait` 后再开启。
 
 ## 日常维护
 

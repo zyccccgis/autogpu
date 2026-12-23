@@ -5,14 +5,17 @@ import sqlite3
 import threading
 import time
 
-from .agents import Agents, TTL as AGENT_TTL
+from .agents import Agents, DISK_ID, MAX_GIB, NAME, TTL as AGENT_TTL
 from .gateway import PORTS
 
 ACTIONS = dict(invite='创建注册令牌', enroll='节点注册', revoke='吊销节点', remove='移除节点',
                publish='开启公网 SSH', unpublish='关闭公网 SSH', reset='重置 SSH 密码',
-               create='创建容器', stop='停止容器', start='启动容器', restart='重启容器', rm='删除容器')
+               createDisk='新建数据盘', resizeDisk='扩容数据盘', deleteDisk='删除数据盘',
+               create='创建容器', stop='关机', start='开机', restart='重启容器', rm='删除容器')
 COMMAND_FIELDS = {
-    'refresh': set(), 'invite': {'name', 'team'}, 'create': {'node', 'name', 'gpu', 'public'},
+    'refresh': set(), 'invite': {'name', 'team'}, 'create': {'node', 'name', 'gpu', 'public', 'disk', 'newDisk', 'capacityGiB'},
+    'createDisk': {'node', 'name', 'capacityGiB'}, 'resizeDisk': {'node', 'disk', 'capacityGiB'},
+    'deleteDisk': {'node', 'disk', 'confirm'},
     'remove': {'node'}, 'revoke': {'node'}, 'rm': {'node', 'id', 'confirm'},
     **{action: {'node', 'id'} for action in ('reset','stop','start','restart','publish','unpublish')},
 }
@@ -71,11 +74,13 @@ class Control:
             items.append(item)
         return items
 
+    def port_pool(self):
+        return (443,) if os.environ.get('AUTOGPU_SSH_MODE')=='shared' else PORTS
+
     def next_port(self):
         with self.lock:
             used = {row[0] for row in self.db.execute('SELECT port FROM public_ssh')}
-        pool = (443,) if os.environ.get('AUTOGPU_SSH_MODE')=='shared' else PORTS
-        for port in pool:
+        for port in self.port_pool():
             if port not in used:
                 return port
         raise ValueError('公网 SSH 端口已用完，请释放端口或选择暂不开启 SSH')
@@ -108,7 +113,9 @@ class Control:
             for n in nodes:
                 for c in n['containers']:
                     c['publicPort'] = ports.get((n['id'],c['id']))
+            pool = self.port_pool()
             return dict(gateway=self.gateway_host, nodes=nodes,
+                sshPorts=dict(total=len(pool), free=len(set(pool)-set(ports.values()))),
                 events=[dict(r) for r in self.db.execute('SELECT * FROM events ORDER BY rowid DESC LIMIT 100')],
                 history=[tuple(r) for r in self.db.execute('SELECT * FROM history ORDER BY ts')])
 
@@ -174,16 +181,61 @@ class Control:
                     if n['error'] and action != 'unpublish':
                         raise ValueError('节点离线，请先刷新')
                     payload = dict(action=action)
-                    if action=='create':
+                    if action in ('createDisk','deleteDisk','resizeDisk') or 'disk' in req or 'newDisk' in req:
+                        if 'disks' not in n:
+                            raise ValueError('请先更新节点 Agent 以支持数据盘')
+                    if action in ('createDisk','resizeDisk') or 'newDisk' in req:
+                        if 'availableGiB' not in n:
+                            raise ValueError('该节点不支持容量限制，请更新 Agent')
+                        size = req.get('capacityGiB')
+                        if type(size) is not int or not 1 <= size <= MAX_GIB:
+                            raise ValueError(f'容量应为 1–{MAX_GIB} GiB 的整数')
+                        if action != 'resizeDisk' and size > n['availableGiB']:
+                            raise ValueError('节点可分配空间不足')
+                        payload['capacityGiB'] = size
+                    elif 'capacityGiB' in req:
+                        raise ValueError('仅新建数据盘时可设置容量')
+                    if action=='createDisk':
+                        payload['name'] = valid(req.get('name'), NAME, '数据盘名称格式无效')
+                        subject += f" / {payload['name']} · {size} GiB"
+                    elif action=='resizeDisk':
+                        disk = next((d for d in n['disks'] if d['id']==req.get('disk')), None)
+                        if not disk or 'capacityGiB' not in disk:
+                            raise ValueError('该数据盘不支持扩容')
+                        if size <= disk['capacityGiB']:
+                            raise ValueError('新容量必须大于原容量')
+                        reserved = disk.get('pendingGiB', disk['capacityGiB'])
+                        if size < reserved or size > reserved + n['availableGiB']:
+                            raise ValueError('容量超出可扩容范围')
+                        payload['disk'] = disk['id']
+                        subject += f" / {disk['name']} · {disk['capacityGiB']} → {size} GiB"
+                    elif action=='deleteDisk':
+                        disk = next((d for d in n['disks'] if d['id']==req.get('disk')), None)
+                        if not disk or req.get('confirm') != disk['name']:
+                            raise ValueError('数据盘不存在或名称不匹配')
+                        subject += ' / '+disk['name']
+                        if any(c.get('disk') == disk['id'] for c in n['containers']):
+                            raise ValueError('请先解除容器与数据盘的绑定')
+                        payload['disk'] = disk['id']
+                    elif action=='create':
                         public = req.get('public', True)
                         if not isinstance(public, bool):
                             raise ValueError('SSH 访问方式无效')
                         if public:
                             public_port = self.next_port()
-                        name = valid(req.get('name'), r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}', '容器名称应以字母或数字开头，最多 48 位')
+                        name = valid(req.get('name'), NAME, '容器名称应以字母或数字开头，最多 48 位')
                         gpu = valid(req.get('gpu'), r'GPU-[a-zA-Z0-9.-]+', '请选择 GPU')
                         payload.update(name=name, gpu=gpu)
                         subject += ' / '+name
+                        if 'disk' in req and 'newDisk' in req:
+                            raise ValueError('只能选择一个数据盘')
+                        if 'disk' in req:
+                            payload['disk'] = valid(req['disk'], DISK_ID, '数据盘编号无效')
+                            if not any(d['id']==req['disk'] for d in n['disks']):
+                                raise ValueError('该节点没有此数据盘')
+                        if 'newDisk' in req:
+                            payload['newDisk'] = valid(req['newDisk'], NAME, '数据盘名称格式无效')
+                            subject += f" / {payload['newDisk']} · {size} GiB"
                     else:
                         target = next((c for c in n['containers'] if c['id']==req.get('id')), None)
                         if not target:

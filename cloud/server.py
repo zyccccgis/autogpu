@@ -48,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
             if not auth.startswith('Bearer '):
                 return self.send(403,{'error':'需要节点凭证'})
             length = int(self.headers.get('Content-Length',0))
-            if not 0 < length <= 262144:
+            if not 0 < length <= 524288:
                 raise ValueError('请求大小无效')
             body = json.loads(self.rfile.read(length))
             if not isinstance(body,dict):

@@ -3,11 +3,19 @@ import csv
 import fcntl
 import json
 import os
-import subprocess
+import re
 import secrets
+import subprocess
+
+if __package__:
+    from . import storage
+else:
+    import storage
 
 IMAGE = 'autogpu-ssh:1'
 LABEL = 'io.autogpu.'
+DISK_ID = storage.ID
+NAME = storage.NAME
 
 
 def run(*args, stdin=None):
@@ -15,6 +23,21 @@ def run(*args, stdin=None):
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:500] or f'{args[0]} 执行失败')
     return result.stdout.strip()
+
+
+def list_disks():
+    names = run('docker', 'volume', 'ls', '-q', '--filter', 'label='+LABEL+'disk').split()
+    names = [name for name in names if re.fullmatch(DISK_ID, name)]
+    if not names:
+        return []
+    disks = []
+    for volume in json.loads(run('docker', 'volume', 'inspect', *names)):
+        name = (volume.get('Labels') or {}).get(LABEL+'disk', '')
+        # Never accept arbitrary paths, driver options or unrelated Docker volumes.
+        if (volume['Name'] in names and volume['Driver'] == 'local' and not volume.get('Options')
+                and re.fullmatch(NAME, name)):
+            disks.append(dict(id=volume['Name'], name=name))
+    return sorted(disks, key=lambda disk: disk['name'])
 
 
 def snapshot():
@@ -26,24 +49,72 @@ def snapshot():
                          temp=int(temp), power=round(float(power)) if power[:1].isdigit() else None))
     if not gpus:
         raise RuntimeError('没有发现 NVIDIA GPU')
-    ids = run('docker', 'ps', '-aq', '--filter', 'label=' + LABEL + 'managed=1').split()
+    # Older Docker volumes remain usable but never claim to have a quota.
+    info = storage.request('list') if os.path.exists(storage.SOCKET) else dict(disks=[], availableGiB=0)
+    disks = list_disks() + info['disks']
+    sources = {storage.workspace(d['id']): d['id'] for d in info['disks']}
+    disk_ids = {d['id'] for d in disks}
+    ids = run('docker', 'ps', '-aq', '--no-trunc', '--filter', 'label=' + LABEL + 'managed=1').split()
     containers = []
     if ids:
         for c in json.loads(run('docker', 'inspect', '--type', 'container', *ids)):
             labels = c['Config']['Labels']
-            containers.append(dict(id=c['Id'], name=c['Name'].lstrip('/'), gpu=labels[LABEL+'gpu'],
-                                   image=c['Config']['Image'], state=c['State']['Status']))
-    return dict(gpus=gpus, containers=containers)
+            item = dict(id=c['Id'], name=c['Name'].lstrip('/'), gpu=labels[LABEL+'gpu'],
+                        image=c['Config']['Image'], state=c['State']['Status'])
+            for mount in c.get('Mounts', []):
+                if mount['Destination'] != '/workspace':
+                    continue
+                if mount.get('Type') == 'bind':
+                    source = mount['Source']
+                    if source not in sources:
+                        raise ValueError('数据盘服务不可用或挂载异常')
+                    item['disk'] = sources[source]
+                elif mount.get('Name') in disk_ids:
+                    item['disk'] = mount['Name']
+            containers.append(item)
+    return dict(gpus=gpus, containers=containers, disks=disks, releaseOnStop=True, availableGiB=info['availableGiB'])
+
+
+def create_disk(data, name, size):
+    if any(d['name'] == name for d in data['disks']):
+        raise ValueError('该节点已有同名数据盘，请选择已有盘或换一个名称')
+    if len(data['disks']) >= 512:
+        raise ValueError('节点数据盘数量已达上限')
+    if not storage.valid_size(size) or size > data['availableGiB']:
+        raise ValueError('容量无效或节点可分配空间不足')
+    return storage.request('create', name=name, capacityGiB=size)['id']
+
+
+def lookup(data, disk):
+    item = next((d for d in data['disks'] if d['id'] == disk), None)
+    if not item:
+        raise ValueError('该节点没有此数据盘')
+    return item
+
+
+def check_disk(data, disk):
+    lookup(data, disk)
+    if any(c.get('disk') == disk for c in data['containers']):
+        raise ValueError('数据盘已绑定容器，关机后仍保留绑定')
+
+
+def check_gpu(data, gpu, exclude=None):
+    if gpu not in {g['id'] for g in data['gpus']}:
+        raise ValueError('找不到指定显卡，请检查节点上的 GPU')
+    for c in data['containers']:
+        if c['gpu'] == gpu and c['id'] != exclude and c['state'] not in ('exited', 'created'):
+            raise ValueError(f"显卡正由 {c['name']} 占用，请先关机释放显卡")
 
 
 def check_create(data, request):
-    if request['gpu'] not in {g['id'] for g in data['gpus']}:
-        raise ValueError('找不到指定显卡，请刷新后重试')
+    check_gpu(data, request['gpu'])
+    if len(data['containers']) >= 512:
+        raise ValueError('节点容器数量已达上限')
     for c in data['containers']:
-        if c['gpu'] == request['gpu']:
-            raise ValueError('该 GPU 已分配，停止的容器也保留显卡')
         if c['name'] == request['name']:
             raise ValueError('容器名称已占用')
+    if 'disk' in request:
+        check_disk(data, request['disk'])
 
 
 def check_action(data, request):
@@ -54,6 +125,8 @@ def check_action(data, request):
                'rm': ('created', 'exited', 'dead')}
     if target['state'] not in allowed.get(request['action'], ()):
         raise ValueError('当前状态不支持此操作')
+    if request['action'] in ('start', 'restart'):
+        check_gpu(data, target['gpu'], target['id'])
     return target
 
 
@@ -62,15 +135,47 @@ def apply(request):
     action = request['action']
     if action == 'inspect':
         return data
+    if action == 'createDisk':
+        create_disk(data, request['name'], request['capacityGiB'])
+        return snapshot()
+    if action == 'resizeDisk':
+        disk = lookup(data, request['disk'])
+        if 'capacityGiB' not in disk or request['capacityGiB'] <= disk['capacityGiB']:
+            raise ValueError('仅限额盘支持扩容，且新容量必须大于原容量')
+        storage.request('grow', disk=disk['id'], capacityGiB=request['capacityGiB'])
+        return snapshot()
+    if action == 'deleteDisk':
+        check_disk(data, request['disk'])
+        if 'capacityGiB' in lookup(data, request['disk']):
+            storage.request('delete', disk=request['disk'])
+        else:
+            run('docker', 'volume', 'rm', request['disk'])
+        return snapshot()
     if action == 'create':
         check_create(data, request)
+        disk = request.get('disk')
+        mount = []
+        if 'newDisk' in request:
+            disk = create_disk(data, request['newDisk'], request['capacityGiB'])
+        if disk:
+            if 'newDisk' in request or 'capacityGiB' in lookup(data, disk):
+                storage.request('ensure', disk=disk)
+                mount = ['--mount', f'type=bind,source={storage.workspace(disk)},target=/workspace']
+            else:
+                mount = ['--mount', f'type=volume,source={disk},target=/workspace,volume-nocopy']
         cid = run('docker', 'run', '--detach', '--pull=never', '--name', request['name'],
             '--label', LABEL+'managed=1', '--label', LABEL+'gpu='+request['gpu'], '--gpus', 'device='+request['gpu'],
             '--cpus=4', '--memory=16g', '--pids-limit=1024', '--shm-size=2g',
-            '--security-opt=no-new-privileges', IMAGE)
+            '--security-opt=no-new-privileges', *mount, IMAGE)
+        if disk:
+            # Only the mount root. Preserve permissions on all user files.
+            run('docker', 'exec', '--user', '0', cid, 'chown', 'gpu:gpu', '/workspace')
     else:
         target = check_action(data, request)
         cid = target['id']
+        if action in ('start', 'restart') and target.get('disk'):
+            if 'capacityGiB' in lookup(data, target['disk']):
+                storage.request('ensure', disk=target['disk'])
         if action != 'reset':
             run('docker', action, cid)
     if action in ('create', 'reset'):

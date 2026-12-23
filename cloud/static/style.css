@@ -1,4 +1,5 @@
 :root {
+  scrollbar-gutter: stable;
   --blue: #4267f5;
   --green: #17ba99;
   --text: #182337;
@@ -367,6 +368,7 @@ td small {
   padding: 3px;
 }
 .segments button {
+  transition: none;
   font-size: 12px;
   background: none;
   border: none;
@@ -513,6 +515,9 @@ td small {
 .host small {
   font-weight: 400;
 }
+.host[aria-expanded="true"] .ico {
+  transform: rotate(90deg);
+}
 .host .ico {
   width: 15px;
   color: #8390a6;
@@ -597,7 +602,15 @@ dialog .bar {
   gap: 15px;
   padding: 22px;
 }
+.disk-fields {
+  display: flex;
+  gap: 12px;
+}
+.disk-fields label {
+  flex: 1;
+}
 .fields label {
+  min-width: 0;
   display: grid;
   gap: 6px;
   font-size: 13px;
@@ -662,12 +675,20 @@ footer {
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.busy #problem {
-  color: var(--muted);
-}
 .busy button {
-  pointer-events: none;
-  opacity: 0.65;
+  cursor: progress;
+}
+footer button[aria-busy="true"] {
+  position: relative;
+  color: transparent;
+}
+footer button[aria-busy="true"]::after {
+  content: "处理中";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: white;
 }
 #toast {
   display: none;
@@ -685,12 +706,24 @@ footer {
 #toast.show {
   display: block;
 }
-@media (min-width: 981px) {
-  .menu aside {
-    display: none;
+@media (prefers-reduced-motion: no-preference) {
+  aside {
+    transition: transform 160ms ease, visibility 160ms;
   }
-  .menu #workspace {
-    margin: 0;
+  #mask {
+    transition: opacity 160ms ease;
+  }
+  #workspace {
+    transition: margin-left 160ms ease;
+  }
+}
+@media (min-width: 981px) {
+  .collapsed aside {
+    transform: translateX(-100%);
+    visibility: hidden;
+  }
+  .collapsed #workspace {
+    margin-left: 0;
   }
 }
 @media (max-width: 1180px) {
@@ -723,17 +756,21 @@ footer {
   }
 }
 @media (max-width: 980px) {
-  aside {
-    display: none;
+  body:not(.menu) aside {
+    transform: translateX(-100%);
+    visibility: hidden;
   }
-  .menu aside {
-    display: flex;
-  }
-  .menu #mask {
+  #mask {
     position: fixed;
     inset: 0;
     z-index: 2;
     background: #10192d55;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .menu #mask {
+    opacity: 1;
+    pointer-events: auto;
   }
   #workspace {
     margin: 0;
@@ -823,3 +860,9 @@ footer {
 }
 
 .fields label[hidden] { display: none; }
+button.link:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.meter.full span { background: #db4356; }

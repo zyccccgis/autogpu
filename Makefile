@@ -15,4 +15,6 @@ package:
 	python3 tests/check_packages.py
 
 smoke:
-	./tests/agent-smoke.sh
+	./tests/agent-smoke.sh pool
+	./tests/agent-smoke.sh shared
+	PYTHONPATH=. python3 tests/docker-runtime.py

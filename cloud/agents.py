@@ -9,6 +9,9 @@ import time
 
 TTL = 45
 HEX = r'[a-f0-9]{64}'
+DISK_ID = r'autogpu-[0-9a-f]{32}'
+MAX_GIB = 16384
+NAME = r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}'
 
 
 def digest(value):
@@ -27,6 +30,34 @@ def snapshot(data):
     require(isinstance(gpus, list) and 0 < len(gpus) <= 128)
     require(isinstance(containers, list) and len(containers) <= 512)
     result = {'gpus': [], 'containers': []}
+    if data.get('releaseOnStop') is True:
+        result['releaseOnStop'] = True
+    if 'availableGiB' in data:
+        require(type(data['availableGiB']) is int and 0 <= data['availableGiB'] <= 2**32)
+        result['availableGiB'] = data['availableGiB']
+    disk_ids = set()
+    if 'disks' in data:
+        require(isinstance(data['disks'], list) and len(data['disks']) <= 512)
+        result['disks'] = []
+        for disk in data['disks']:
+            require(isinstance(disk, dict) and isinstance(disk.get('id'), str)
+                    and re.fullmatch(DISK_ID, disk['id']) and isinstance(disk.get('name'), str)
+                    and re.fullmatch(NAME, disk['name']))
+            disk_ids.add(disk['id'])
+            entry = dict(id=disk['id'], name=disk['name'])
+            if 'capacityGiB' in disk:
+                size = disk['capacityGiB']
+                require(type(size) is int and 1 <= size <= MAX_GIB)
+                entry['capacityGiB'] = size
+                if 'pendingGiB' in disk:
+                    pending = disk['pendingGiB']
+                    require(type(pending) is int and size < pending <= MAX_GIB)
+                    entry['pendingGiB'] = pending
+                if 'usedBytes' in disk or 'totalBytes' in disk:
+                    used, total = disk.get('usedBytes'), disk.get('totalBytes')
+                    require(type(used) is int and type(total) is int and 0 <= used <= total <= MAX_GIB * 2**30)
+                    entry.update(usedBytes=used, totalBytes=total)
+            result['disks'].append(entry)
     for g in gpus:
         require(isinstance(g, dict) and re.fullmatch('GPU-[a-fA-F0-9-]{36}', str(g.get('id'))))
         require(isinstance(g.get('name'), str) and 0 < len(g['name']) <= 128)
@@ -37,13 +68,17 @@ def snapshot(data):
         result['gpus'].append({k:g.get(k) for k in ('id','name','total','used','temp','power','util')})
     for c in containers:
         require(isinstance(c, dict) and re.fullmatch(HEX, str(c.get('id'))))
-        require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}', str(c.get('name',''))))
+        require(re.fullmatch(NAME, str(c.get('name',''))))
         require(isinstance(c.get('name'),str) and isinstance(c.get('id'),str))
         require(re.fullmatch('GPU-[a-fA-F0-9-]{36}', str(c.get('gpu'))))
         require(c.get('state') in ('running','created','paused','exited','dead','removing','restarting'))
         require(c.get('image') == 'autogpu-ssh:1')
-        result['containers'].append({k:c[k] for k in ('id','gpu','state','image','name')})
-    for items in result.values():
+        item = {k:c[k] for k in ('id','gpu','state','image','name')}
+        if 'disk' in c:
+            require(isinstance(c['disk'], str) and c['disk'] in disk_ids)
+            item['disk'] = c['disk']
+        result['containers'].append(item)
+    for items in (result['gpus'], result['containers'], result.get('disks', [])):
         require(len({x['id'] for x in items}) == len(items))
     return result
 

@@ -40,3 +40,17 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(post(Origin='http://example.test',**auth),403)
         server.control.command.assert_not_called()
         self.assertEqual(post(Origin=server.origin, **auth),200)
+
+    def test_disk_requests_are_scoped(self):
+        create = dict(action='create', gpu='GPU-'+'a'*36, name='torch-1')
+        disk = 'autogpu-'+'5'*32
+        for req in [dict(create, disk=disk), dict(create,newDisk='training',capacityGiB=50),
+                    dict(action='createDisk', name='training',capacityGiB=100),
+                    dict(action='resizeDisk',disk=disk,capacityGiB=200),dict(action='deleteDisk',disk=disk)]:
+            self.assertEqual(validate(req), req)
+        for req in [dict(create,disk='/home'),dict(create,capacityGiB=1),dict(create,newDisk='training'),
+                    dict(create,newDisk='a',capacityGiB=True),dict(create,newDisk='a',capacityGiB=-1),
+                    dict(action='resizeDisk',disk=disk,capacityGiB=0),dict(create,newDisk='a,b'),dict(create,newDisk='a',disk=disk),
+                    dict(action='deleteDisk',disk='some-volume'),dict(action='createDisk',name='../')]:
+            with self.subTest(req=req), self.assertRaises(ValueError):
+                validate(req)

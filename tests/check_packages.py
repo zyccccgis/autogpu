@@ -25,12 +25,12 @@ for path, content in cloud.items():
 bundle = cloud['dist/agent-linux-amd64.tar.gz']
 with tarfile.open(fileobj=BytesIO(bundle)) as archive:
     node = files(archive)
-assert set(node) == {'autogpu-agent', 'autogpu-agent.service', 'install.sh', 'LICENSE',
+assert set(node) == {'autogpu-agent', 'autogpu-agent.service', 'install.sh', 'LICENSE', 'storage.py', 'autogpu-storage.service',
                      'node.py', 'remote.py', 'bridge.py', 'images/Dockerfile', 'images/entrypoint.sh'}
 assert node['autogpu-agent'][:6] == b'\x7fELF\x02\x01' and node['autogpu-agent'][18:20] == b'\x3e\x00'
 assert b'ListenAddress=127.0.0.1' in node['images/entrypoint.sh']
 assert not any(path.startswith('node/') for path in cloud)
-for helper in ('remote.py', 'node.py', 'bridge.py'):
+for helper in ('remote.py', 'node.py', 'bridge.py', 'storage.py'):
     assert node[helper] == (Path('node/runtime') / helper).read_bytes()
 assert cloud['cloud/static/index.html'] and cloud['cloud/static/LUCIDE-LICENSE']
 print('Cloud and Linux amd64 node packages OK')

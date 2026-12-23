@@ -1,0 +1,19 @@
+[Unit]
+Description=AutoGPU local data disks
+After=local-fs.target
+Before=autogpu-agent.service
+
+[Service]
+User=root
+Group=autogpu-agent
+RuntimeDirectory=autogpu-storage
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I /opt/autogpu-agent/storage.py
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

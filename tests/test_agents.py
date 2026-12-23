@@ -187,6 +187,53 @@ class AgentTest(unittest.TestCase):
         self.assertFalse(read_routes(self.routes))
         self.assertEqual(reopened.next_port(),44607)
 
+    def test_disks_roundtrip_and_delete_guard(self):
+        disk = dict(id='autogpu-'+'a'*32, name='weights')
+        idle = dict(EMPTY, disks=[disk], availableGiB=100, releaseOnStop=True)
+        active = dict(idle, containers=[dict(CONTAINER, disk=disk['id'])])
+        self.register(dict(EMPTY, disks=[], availableGiB=200))
+        self.assertEqual(snapshot(active),active)
+        with self.assertRaises(ValueError):
+            snapshot(dict(active, disks=[]))
+        with self.assertRaises(ValueError):
+            snapshot(dict(EMPTY, disks=[dict(disk,id='/etc')]))
+        req = dict(action='deleteDisk',node=1,disk=disk['id'],confirm='weights')
+        create = dict(action='create',node=1,gpu=GPU['id'],name='training',disk=disk['id'])
+        with patch.object(self.agent,'request',side_effect=[idle,active,dict(EMPTY, disks=[])]) as call:
+            self.app.command(dict(action='createDisk',node=1,name='weights',capacityGiB=100))
+            with self.assertRaises(ValueError): self.app.command(dict(req,confirm='another'))
+            with self.assertRaises(ValueError): self.app.command(dict(create,newDisk='another'))
+            with self.assertRaises(ValueError): self.app.command(dict(create,disk='autogpu-'+'b'*32))
+            self.app.command(create)
+            self.assertEqual(call.call_args.args[1]['disk'],disk['id'])
+            with self.assertRaisesRegex(ValueError,'绑定'): self.app.command(req)
+            self.agent.save(1,idle)
+            self.app.command(req)
+            call.assert_called_with(1,dict(action='deleteDisk',disk=disk['id']))
+            self.assertEqual(self.app.view()['nodes'][0]['disks'],[])
+
+    def test_bound_quota_usage_and_resize(self):
+        disk = dict(id='autogpu-'+'c'*32, name='weights', capacityGiB=50,
+                    totalBytes=49*2**30, usedBytes=5*2**30)
+        state = dict(RUN, disks=[disk], availableGiB=120, containers=[dict(CONTAINER,disk=disk['id'])])
+        self.register(state)
+        self.assertEqual(snapshot(state),state)
+        for invalid in [dict(usedBytes=-1),dict(totalBytes=0),dict(capacityGiB=True)]:
+            with self.assertRaises(ValueError):
+                snapshot(dict(state,disks=[dict(disk, **invalid)]))
+        resize = dict(action='resizeDisk',node=1,disk=disk['id'])
+        create = dict(action='createDisk',node=1,name='other')
+        with patch.object(self.agent,'request',return_value=dict(state,disks=[dict(disk,capacityGiB=100)])) as call:
+            for req in [dict(resize,capacityGiB=50),dict(resize,capacityGiB=1),
+                        dict(resize,capacityGiB=2.5),dict(resize,capacityGiB=True),
+                        dict(resize,capacityGiB=20000),create,dict(create,capacityGiB=200)]:
+                with self.subTest(req=req),self.assertRaises(ValueError):
+                    self.app.command(req)
+            call.assert_not_called()
+            self.app.command(dict(resize,capacityGiB=100))
+            call.assert_called_once_with(1,dict(action='resizeDisk',disk=disk['id'],capacityGiB=100))
+            self.assertEqual(self.app.view()['nodes'][0]['disks'][0]['capacityGiB'],100)
+
     def test_failed_stop_never_deletes(self):
         self.register(RUN)
         with patch.object(self.agent,'request',return_value=RUN.copy()) as call:
