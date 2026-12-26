@@ -18,8 +18,8 @@ DISK_ID = storage.ID
 NAME = storage.NAME
 
 
-def run(*args, stdin=None):
-    result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=25)
+def run(*args, stdin=None, timeout=25):
+    result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[:500] or f'{args[0]} 执行失败')
     return result.stdout.strip()
@@ -40,6 +40,16 @@ def list_disks():
     return sorted(disks, key=lambda disk: disk['name'])
 
 
+def inspect_containers(ids):
+    # SizeRw counts the writable layer, excluding the image and mounted disks.
+    command = ('docker', 'inspect', '--type', 'container')
+    try:
+        return json.loads(run(*command, '--size', *ids, timeout=5))
+    except (RuntimeError, subprocess.TimeoutExpired):
+        # A slow filesystem scan must not prevent the node from reporting.
+        return json.loads(run(*command, *ids))
+
+
 def snapshot():
     fields = 'uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw'
     raw = run('nvidia-smi', '--query-gpu=' + fields, '--format=csv,noheader,nounits')
@@ -57,10 +67,13 @@ def snapshot():
     ids = run('docker', 'ps', '-aq', '--no-trunc', '--filter', 'label=' + LABEL + 'managed=1').split()
     containers = []
     if ids:
-        for c in json.loads(run('docker', 'inspect', '--type', 'container', *ids)):
+        for c in inspect_containers(ids):
             labels = c['Config']['Labels']
             item = dict(id=c['Id'], name=c['Name'].lstrip('/'), gpu=labels[LABEL+'gpu'],
                         image=c['Config']['Image'], state=c['State']['Status'])
+            size = c.get('SizeRw')
+            if type(size) is int and 0 <= size <= 2**53 - 1:
+                item['systemUsedBytes'] = size
             for mount in c.get('Mounts', []):
                 if mount['Destination'] != '/workspace':
                     continue
@@ -130,6 +143,17 @@ def check_action(data, request):
     return target
 
 
+def setup_ssh_directory(cid):
+    # Keep HOME intact and leave remote commands and SFTP sessions alone.
+    profile = '''if [ -n "$SSH_TTY" ] && [ -d /workspace ]; then
+    cd /workspace
+fi
+'''
+    run('docker', 'exec', '-i', '--user', '0', cid, '/bin/sh', '-c',
+        'file=/etc/profile.d/autogpu-workspace.sh; if [ ! -e "$file" ]; then set -C; cat > "$file"; fi',
+        stdin=profile)
+
+
 def apply(request):
     data = snapshot()
     action = request['action']
@@ -170,6 +194,7 @@ def apply(request):
         if disk:
             # Only the mount root. Preserve permissions on all user files.
             run('docker', 'exec', '--user', '0', cid, 'chown', 'gpu:gpu', '/workspace')
+            setup_ssh_directory(cid)
     else:
         target = check_action(data, request)
         cid = target['id']
@@ -178,6 +203,8 @@ def apply(request):
                 storage.request('ensure', disk=target['disk'])
         if action != 'reset':
             run('docker', action, cid)
+        if action in ('start', 'restart') and target.get('disk'):
+            setup_ssh_directory(cid)
     if action in ('create', 'reset'):
         # Keep the plaintext out of Docker metadata, command arguments and logs.
         password = secrets.token_urlsafe(18)

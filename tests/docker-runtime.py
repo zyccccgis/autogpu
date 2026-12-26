@@ -16,7 +16,7 @@ gpu = 'GPU-' + 'a'*36
 image = 'python:3.11-slim'
 
 
-def lab_run(*args, stdin=None):
+def lab_run(*args, stdin=None, timeout=25):
     if args[0] == 'nvidia-smi':
         return gpu + ', Test, 0, 0, 8192, 35, 31'
     if args[:2] == ('docker', 'run'):
@@ -32,7 +32,7 @@ def lab_run(*args, stdin=None):
         return ''
     if args[:2] == ('docker', 'stop'):
         return run('docker','stop','-t','1',args[-1])
-    return run(*args, stdin=stdin)
+    return run(*args, stdin=stdin, timeout=timeout)
 
 
 def workflow(app):
@@ -54,7 +54,11 @@ def workflow(app):
     assert a['publicPort'] == 44607 and a['disk'] == disk['id']
     run('docker','exec','--user','gpu',a['id'],'sh','-c',
         'echo weights > /workspace/model && echo env > /home/gpu/env')
-    command('stop',id=a['id'])
+    assert run('docker','exec','--user','gpu','-e','SSH_TTY=/dev/pts/0',a['id'],
+               'bash','-lc','pwd') == '/workspace'
+    assert run('docker','exec','--user','gpu','-w','/home/gpu',a['id'],'bash','-lc','pwd') == '/home/gpu'
+    stopped = command('stop',id=a['id'])
+    assert stopped['containers'][0]['systemUsedBytes'] > 0
     assert not read_routes(app.routes)
     second = command('create',name=prefix+'-b',gpu=gpu)
     b, = [c for c in second['containers'] if c['id'] != a['id']]
@@ -68,7 +72,9 @@ def workflow(app):
         raise AssertionError('GPU allocated twice')
     command('stop',id=b['id'])
     resumed = command('start',id=a['id'])
-    assert a in resumed['containers'] and set(read_routes(app.routes)) == {44607}
+    current, = [c for c in resumed['containers'] if c['id'] == a['id']]
+    assert current['state'] == 'running' and current['publicPort'] == a['publicPort']
+    assert current['disk'] == disk['id'] and set(read_routes(app.routes)) == {44607}
     assert run('docker','exec',a['id'],'cat','/home/gpu/env') == 'env'
     assert command('rm',id=a['id'],confirm=a['name'])['disks'] == [disk]
     third = command('create',name=prefix+'-c',gpu=gpu,disk=disk['id'])

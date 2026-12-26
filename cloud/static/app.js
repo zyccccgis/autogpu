@@ -37,7 +37,8 @@ const owner = (n, gpu) =>
   n.containers.find((c) => c.gpu === gpu && (!n.releaseOnStop || !stopped(c)));
 const free = (n) => n.gpus.filter((g) => !owner(n, g.id));
 const attached = (n, disk) => n.containers.find((c) => c.disk === disk);
-const diskName = (c) => c.node.disks?.find((d) => d.id === c.disk)?.name;
+const dataDisk = (c) => c.node.disks?.find((d) => d.id === c.disk);
+const diskName = (c) => dataDisk(c)?.name;
 const model = (g) => esc(g.name.replace(/^NVIDIA /, ""));
 const time = (ts, seconds = true) =>
   new Date(ts * 1000).toTimeString().slice(0, seconds ? 8 : 5);
@@ -314,6 +315,11 @@ function containerPanel() {
       const attr = `data-node="${c.node.id}" data-id="${esc(c.id)}"`,
         run = c.state === "running";
       const n = c.node, gpu = n.gpus.findIndex((g) => g.id === c.gpu);
+      const disk = dataDisk(c);
+      const system = n.error ? "—" : formatGiB(c.systemUsedBytes);
+      const storage = disk && !n.error && disk.totalBytes
+        ? `${formatGiB(disk.usedBytes)} / ${diskSize(disk)}`
+        : "";
       const holder = owner(n, c.gpu);
       const released = stopped(c) && n.releaseOnStop;
       const blocked = gpu < 0 || (holder && holder.id !== c.id);
@@ -331,20 +337,24 @@ function containerPanel() {
       if (run || stopped(c) || c.state === "dead") controls += action("rm", "删除");
       return `<tr><td><b>${esc(c.name)}</b><small>${esc(n.name)}</small></td>
         <td>${badge(status, run && !n.error)}</td><td>${n.error ? "—" : allocation}</td>
-        <td>${esc(diskName(c) || "—")}</td><td>${address}</td>
+        <td>${system}</td><td>${esc(disk?.name || "—")}${storage ? `<small>${storage}</small>` : ""}</td><td>${address}</td>
         <td><div class="actions">${n.error ? "—" : controls}</div></td></tr>`;
     })
     .join("");
-  return `<section class="card">${rows ? table(["容器 / 节点", "状态", "显卡", "数据盘", "SSH 地址", "操作"], rows) : empty("暂无容器")}</section>`;
+  return `<section class="card">${rows ? table(["容器 / 节点", "状态", "显卡", "系统盘", "数据盘", "SSH 地址", "操作"], rows) : empty("暂无容器")}</section>`;
 }
 const maxDiskGiB = 16384;
 const diskSize = (disk) => disk.capacityGiB ? `${disk.capacityGiB} GiB` : "未限额";
+function formatGiB(bytes) {
+  if (bytes == null) return "—";
+  const used = bytes / 2 ** 30;
+  const text = used > 0 && used < 0.01 ? "< 0.01" : +used.toFixed(2);
+  return `${esc(text)} GiB`;
+}
 function usage(disk) {
   if (!disk.totalBytes) return "—";
-  const used = disk.usedBytes / 2 ** 30;
-  const text = used > 0 && used < 0.01 ? "< 0.01" : +used.toFixed(2);
   const percent = Math.round(100 * disk.usedBytes / disk.totalBytes);
-  return `<div title="文件系统总容量 ${(disk.totalBytes / 2 ** 30).toFixed(2)} GiB">${esc(text)} GiB
+  return `<div title="文件系统总容量 ${(disk.totalBytes / 2 ** 30).toFixed(2)} GiB">${formatGiB(disk.usedBytes)}
     ${meter(percent, percent > 90 ? "full" : "")}</div>`;
 }
 function diskPanel() {
@@ -478,6 +488,7 @@ function createForm(node, selectedDisk) {
       <label>公网 SSH<select name="access"><option value="public" ${data.sshPorts.free ? "" : "disabled"}>${data.sshPorts.free ? "自动分配端口" : "公网端口已用完"}</option><option value="deferred">暂不开启</option></select></label>
       ${capacityField()}
     </div>
+    <div class="sub" id="disk-hint">项目、数据集和训练结果请保存到 /workspace。</div>
     <div class="sub">CUDA 12.4 · 4 核 CPU · 16 GB 内存</div>`,
     "创建容器",
   );
@@ -497,6 +508,7 @@ function createForm(node, selectedDisk) {
     if (selectedDisk && node === n) f.disk.value = selectedDisk;
     f.disk.onchange = () => {
       const creating = f.disk.value === "new";
+      $("#disk-hint").hidden = !f.disk.value;
       for (const field of [f.newDisk, f.capacityGiB]) {
         field.disabled = !creating;
         field.closest("label").hidden = !creating;
@@ -534,6 +546,7 @@ function connection(c, password) {
     "SSH 登录信息",
     `<b>${esc(c.name)} · ${esc(c.node.name)}</b>
     ${cmd ? row("SSH 命令", "cmd", cmd) : "<span>公网 SSH 已关闭</span>"}
+    ${c.disk ? `<div class="copy upload-path">上传目录 <code id="upload-path">/workspace</code>${btn("copy", "复制", "copy", "", 'data-value="upload-path"')}</div>` : ""}
     ${password
       ? row("登录密码", "password", password) + "<p>密码仅显示一次，请保存。</p>"
       : c.state !== "running" ? (cmd ? "<span>开机后可连接</span>" : "")

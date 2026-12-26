@@ -678,6 +678,13 @@ select:focus {
   gap: 8px;
   margin-top: -8px;
 }
+.upload-path {
+  margin-top: 0;
+  font-size: 13px;
+}
+#disk-hint[hidden] {
+  display: none;
+}
 .copy button {
   padding: 0 10px;
   font-size: 13px;

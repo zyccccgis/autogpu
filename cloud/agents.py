@@ -74,6 +74,10 @@ def snapshot(data):
         require(c.get('state') in ('running','created','paused','exited','dead','removing','restarting'))
         require(c.get('image') == 'autogpu-ssh:1')
         item = {k:c[k] for k in ('id','gpu','state','image','name')}
+        if 'systemUsedBytes' in c:
+            size = c['systemUsedBytes']
+            require(type(size) is int and 0 <= size <= 2**53 - 1)
+            item['systemUsedBytes'] = size
         if 'disk' in c:
             require(isinstance(c['disk'], str) and c['disk'] in disk_ids)
             item['disk'] = c['disk']
