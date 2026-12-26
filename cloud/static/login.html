@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · AutoGPU</title>
+    <link rel="icon" href="/icons.svg" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body class="login-page">
+    <form class="login-card card" method="post" action="/login">
+      <h1>AutoGPU</h1>
+      <label>账号
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+      </label>
+      <label>密码
+        <input name="password" type="password" autocomplete="current-password" required />
+      </label>
+      <p class="error" role="alert" hidden>账号或密码错误</p>
+      <button class="primary" type="submit">登录</button>
+    </form>
+  </body>
+</html>

@@ -19,6 +19,38 @@
   background: #f5f7fb;
   font-variant-numeric: tabular-nums;
 }
+.login-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: radial-gradient(ellipse at top, #e4ebff, transparent 70%);
+}
+.login-card {
+  display: grid;
+  width: min(100%, 384px);
+  padding: clamp(24px, 6vw, 36px);
+  gap: 20px;
+  box-shadow: 0 14px 44px #233e7710;
+}
+.login-card h1 {
+  text-align: center;
+  margin-bottom: 6px;
+}
+.login-card label {
+  display: grid;
+  gap: 7px;
+  font-weight: 500;
+}
+.login-card input,
+.login-card button {
+  height: 44px;
+  font-size: 16px;
+}
+.login-card input {
+  font-weight: 400;
+}
 * {
   box-sizing: border-box;
 }

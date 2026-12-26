@@ -70,6 +70,10 @@ async function load(command) {
         }
       : {},
   );
+  if (response.status === 401) {
+    location.reload();
+    return;
+  }
   const value = await response.json();
   if (!response.ok) throw Error(value.error);
   const { password, invitation, ...state } = value;

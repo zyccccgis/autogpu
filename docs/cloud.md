@@ -59,7 +59,7 @@ sudo docker compose exec -T web nginx -t
 sudo docker compose ps
 ```
 
-访问 `https://gpu.example.org`，按实际域名替换。用户名为 `admin`，初始密码保存在 `.runtime/config/admin`，只在受信任的服务器终端查看。使用浏览器隐私窗口可以避免长期缓存 HTTP Basic 登录信息。首次启动时节点列表为空，按[节点接入指南](node.md)接入第一台主机。
+访问 `https://gpu.example.org`，按实际域名替换。在登录页输入账号 `admin` 和初始密码。密码保存在 `.runtime/config/admin`，只在受信任的服务器终端查看。登录会话有效期为 12 小时，控制台重启后需重新登录。首次启动时节点列表为空，按[节点接入指南](node.md)接入第一台主机。
 
 `console` 和 `gateway` 复用同一镜像，分别运行 `python3 -m cloud.server` 和 `python3 -m cloud.gateway`。`web` 使用 `cloud/nginx/` 中的模板。控制台保持单进程，节点任务队列位于内存中，超时或重启后应先核对实例实际状态。
 

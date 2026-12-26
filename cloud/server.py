@@ -4,10 +4,12 @@ import hmac
 import hashlib
 import json
 import os
+import secrets
 import threading
 import time
 import traceback
-from urllib.parse import urlsplit
+from http.cookies import SimpleCookie
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,14 +22,41 @@ ASSETS = {'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
 
 DATA = ROOT.parent / '.data'
 BUNDLE = ROOT.parent / 'dist' / 'agent-linux-amd64.tar.gz'
+SESSION_AGE = 12 * 60 * 60
+SESSION_COOKIE = '__Host-autogpu'
+
+
+def credentials(username, password):
+    return b'Basic ' + base64.b64encode(f'{username}:{password}'.encode())
+
+
+class Sessions:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.expiry = {}
+
+    def create(self):
+        token = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.lock:
+            self.expiry = {key: end for key, end in self.expiry.items() if end > now}
+            if len(self.expiry) >= 128:
+                del self.expiry[next(iter(self.expiry))]
+            self.expiry[token] = now + SESSION_AGE
+        return token
+
+    def valid(self, header):
+        cookie = SimpleCookie(header).get(SESSION_COOKIE)
+        with self.lock:
+            return bool(cookie and self.expiry.get(cookie.value, 0) > time.monotonic())
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, code, value, mime='application/json'):
+    def send(self, code, value, mime='application/json', headers=None):
         body = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(code)
-        if code==401:
-            self.send_header('WWW-Authenticate','Basic realm="AutoGPU"')
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header('Content-Type', mime+'; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options','nosniff')
@@ -35,6 +64,28 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(body)
+
+    def login_page(self, failed=False):
+        page = (ROOT / 'static' / 'login.html').read_bytes()
+        if failed:
+            page = page.replace(b'role="alert" hidden', b'role="alert"')
+        self.send(401 if failed else 200, page, 'text/html')
+
+    def login(self):
+        if (self.headers.get('Origin') != self.server.origin or
+                self.headers.get_content_type() != 'application/x-www-form-urlencoded'):
+            return self.send(403, {'error':'请求来源无效'})
+        length = int(self.headers.get('Content-Length', 0))
+        if not 0 < length <= 8192:
+            raise ValueError('请求大小无效')
+        fields = parse_qs(self.rfile.read(length).decode(), max_num_fields=2)
+        username = fields.get('username', [''])[0]
+        password = fields.get('password', [''])[0]
+        if username != 'admin' or not hmac.compare_digest(credentials(username, password), self.server.auth):
+            return self.login_page(failed=True)
+        token = self.server.sessions.create()
+        cookie = f'{SESSION_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={SESSION_AGE}'
+        self.send(303, b'', headers={'Location': '/', 'Set-Cookie': cookie})
 
     def handle_request(self):
         host = self.headers.get('Host','')
@@ -58,8 +109,16 @@ class Handler(BaseHTTPRequestHandler):
             except PermissionError:
                 return self.send(403,{'error':'凭证无效或已过期'})
             return self.send(200,reply)
-        auth = self.server.auth
-        if not hmac.compare_digest(self.headers.get('Authorization','').encode(),auth):
+        if self.command == 'POST' and self.path == '/login':
+            return self.login()
+        if self.command == 'GET' and self.path in ('/style.css', '/icons.svg'):
+            name, mime = ASSETS[self.path]
+            return self.send(200, (ROOT/'static'/name).read_bytes(), mime)
+        auth = self.headers.get('Authorization', '').encode()
+        if not hmac.compare_digest(auth, self.server.auth) and not self.server.sessions.valid(
+                self.headers.get('Cookie', '')):
+            if self.command == 'GET' and self.path == '/':
+                return self.login_page()
             return self.send(401, {'error':'需要管理员登录'})
         control = self.server.control
         if self.command=='GET':
@@ -122,12 +181,13 @@ if __name__=='__main__':
     password = Path(password_file).read_text().strip() if password_file else os.environ.get('AUTOGPU_PASSWORD','')
     if len(password)<12:
         parser.error('请设置至少 12 位的管理员密码')
-    auth = b'Basic '+base64.b64encode(('admin:'+password).encode())
+    auth = credentials('admin', password)
     os.umask(0o077)
     DATA.mkdir(exist_ok=True)
     server = ThreadingHTTPServer(('0.0.0.0',args.port),Handler)
     server.origin = origin
     server.auth = auth
+    server.sessions = Sessions()
     server.control = Control(DATA/'live.db', gateway_host=gateway_host, routes=Path('/routes/active.json'))
     threading.Thread(target=poll,args=(server.control,),daemon=True).start()
     print('AutoGPU',origin,flush=True)

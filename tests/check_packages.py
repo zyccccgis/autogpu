@@ -32,5 +32,5 @@ assert b'ListenAddress=127.0.0.1' in node['images/entrypoint.sh']
 assert not any(path.startswith('node/') for path in cloud)
 for helper in ('remote.py', 'node.py', 'bridge.py', 'storage.py'):
     assert node[helper] == (Path('node/runtime') / helper).read_bytes()
-assert cloud['cloud/static/index.html'] and cloud['cloud/static/LUCIDE-LICENSE']
+assert cloud['cloud/static/index.html'] and cloud['cloud/static/login.html'] and cloud['cloud/static/LUCIDE-LICENSE']
 print('Cloud and Linux amd64 node packages OK')

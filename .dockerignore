@@ -5,6 +5,7 @@
 !cloud/gateway.py
 !cloud/server.py
 !cloud/static/index.html
+!cloud/static/login.html
 !cloud/static/app.js
 !cloud/static/style.css
 !cloud/static/icons.svg
