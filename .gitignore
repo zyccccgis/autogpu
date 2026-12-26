@@ -5,6 +5,10 @@
 .runtime/
 .data/
 .local/
+/.codex-attachments/
+# Machine-specific A4000 network setup and operator notes
+/a4000-network.sh
+/A4000-双机直连与自动代理.md
 *.db
 *.db-*
 *.sqlite*
